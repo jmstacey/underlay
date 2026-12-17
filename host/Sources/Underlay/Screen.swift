@@ -23,6 +23,8 @@ final class ScreenView: NSView {
     let tiles = Tiles()
     /// Frame rate and stutter, on request.
     let hud = StutterHUD()
+    /// Where both cursors are, on request (CursorDebug.swift).
+    private var cursorDebug: CursorDebug?
     /// A cursor of transparent pixels. An image with a size and no pixels
     /// can come out as the arrow.
     private let blank: NSCursor = {
@@ -51,6 +53,14 @@ final class ScreenView: NSView {
         // (a palm, a thumb waiting to click) macOS keeps to itself.
         allowedTouchTypes = [.indirect]
         wantsRestingTouches = false
+        // Off unless asked for; it reads the setting again as it goes, so it
+        // can be turned on and off without a restart.
+        let debug = CursorDebug(frame: bounds)
+        debug.guest = { [weak self] in self?.overlay.hotSpot() }
+        debug.macPointer = { [weak self] in self?.macPointer() }
+        debug.captured = { [weak self] in self?.capture.on ?? false }
+        addSubview(debug)
+        cursorDebug = debug
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -135,6 +145,13 @@ final class ScreenView: NSView {
         overlay.relayout()
         fitCursor()
         hud.place(in: bounds, scale: window?.backingScaleFactor ?? 2)
+        cursorDebug?.frame = bounds
+    }
+
+    /// macOS's pointer in this view's points, for CursorDebug.
+    private func macPointer() -> CGPoint? {
+        guard let window else { return nil }
+        return convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
     }
 
     private func move(_ e: NSEvent) {
@@ -144,6 +161,7 @@ final class ScreenView: NSView {
             // front, and the parked cursor never moves to ask again.
             if NSCursor.current != blank { blank.set() }
             capture.moved(e)
+            cursorDebug?.moved(dx: e.deltaX, dy: e.deltaY)
             onCapturedMotion?(e.deltaX, e.deltaY, capture.dragging(e.type, buttons: NSEvent.pressedMouseButtons))
         } else {
             input.move(to: convert(e.locationInWindow, from: nil), in: tiles.rect(in: bounds))
