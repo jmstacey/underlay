@@ -316,12 +316,12 @@ final class App: NSObject, NSApplicationDelegate {
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
+            self?.releasePointer()
             Gamepads.shared.focusChanged()
             self?.desktopReturn.cancel()
             self?.windows.values.forEach { $0.view.input.releaseAll() }
             self?.hideEscape()
             self?.hideEdgeBar()
-            self?.releasePointer()
             if self?.guestVisible == true { self?.clipboard.leaving() }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
@@ -879,8 +879,10 @@ final class App: NSObject, NSApplicationDelegate {
               askingSystem == 0, vm?.isRunning == true else { return }
         NSLog("Underlay: the pointer comes over to Linux")
         // The guest's cursor to where the Mac's came in, by the absolute
-        // pointer; the touchpad carries on from there.
-        w.view.input.move(to: point, in: w.view.tiles.rect(in: w.view.bounds))
+        // pointer; the touchpad carries on from there. Plasma wants the
+        // fraction of the whole desktop rather than of this window.
+        w.view.input.move(to: point, in: w.view.tiles.rect(in: w.view.bounds),
+                          layout: Bridge.pointerLayout, reassert: true)
         w.makeKey()
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -946,6 +948,14 @@ final class App: NSObject, NSApplicationDelegate {
         let pointer = NSEvent.mouseLocation
         capture.begin(park: pointerParkingPlace(on: screen, at: pointer))
         guard capture.on else { return }
+        // Capture may park the Mac cursor. Seed Linux from its position before that warp.
+        let layout = Bridge.pointerLayout
+        if windows.count == 1 || layout != nil,
+           let target = windows.values.first(where: { $0.frame.contains(pointer) }) {
+            let view = target.view
+            view.input.move(to: view.convert(target.convertPoint(fromScreen: pointer), from: nil),
+                            in: view.tiles.rect(in: view.bounds), layout: layout, reassert: true)
+        }
         recordDesktop(.capture)
         windows.values.forEach { $0.view.overlay.show(true); $0.view.refreshCursor() }
         // A cursor set as the app comes to the front can be lost: set it
@@ -962,7 +972,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// cursor, the one where it moved last. The guest takes the cursor off
     /// an output it has left, and that too arrives as news of that output.
     func cursorWindow() -> ScreenWindow? {
-        windows.values.filter { $0.view.overlay.hotSpot() != nil }
+        windows.values.filter { $0.view.overlay.pointerPoint() != nil }
             .max { $0.view.overlay.moved < $1.view.overlay.moved }
     }
 
@@ -972,7 +982,7 @@ final class App: NSObject, NSApplicationDelegate {
         edgePush = EdgePush()
         edgePressure = 0
         let point = place ?? cursorWindow().flatMap { w in
-            w.view.overlay.hotSpot().map { globalPoint(w.convertPoint(toScreen: w.view.convert($0, to: nil))) }
+            w.view.overlay.pointerPoint().map { globalPoint(w.convertPoint(toScreen: w.view.convert($0, to: nil))) }
         }
         capture.end(at: point)
         recordDesktop(.release)
@@ -1117,6 +1127,8 @@ final class App: NSObject, NSApplicationDelegate {
         }
         let showing = windows.values.contains { $0.presentedOnCurrentDesktop }
         if guestVisible, showing, !NSApp.isHidden, NSApp.isActive || mixed {
+            // Resolve the guest's hotspot while its presentation is still intact.
+            releasePointer()
             hideEscape()
             NSApp.hide(nil)
         } else {

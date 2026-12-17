@@ -126,14 +126,16 @@ impl Kind {
     }
 }
 
-/// Input devices `underlayd` creates for the guest, by the `device` byte of
-/// an [`Kind::Input`] frame: 0 is the keyboard, `1 + n` the absolute pointer
-/// of scanout `n`, then the touchpad and the two relative mouse devices.
+/// Input devices addressed by the `device` byte of an [`Kind::Input`] frame:
+/// 0 is the keyboard, `1 + n` absolute pointer motion originating on scanout
+/// `n` (underlayd routes every scanout to one guest-wide pointer), then the
+/// touchpad and the two relative mouse devices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Device {
     Keyboard,
-    /// Absolute pointer of one scanout: `ABS_X`/`ABS_Y` in `0..=ABS_MAX`,
-    /// three buttons, wheel.
+    /// Absolute pointer event originating on one scanout: `ABS_X`/`ABS_Y` in
+    /// `0..=ABS_MAX`, three buttons, wheel. The guest maps coordinates across
+    /// its full logical desktop; underlayd shares one device for all scanouts.
     Pointer(u8),
     /// The Mac's trackpad, raw: a multitouch touchpad (type B slots, up to
     /// [`TOUCH_SLOTS`]) and its one button, in hundredths of a millimetre
