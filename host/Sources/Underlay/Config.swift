@@ -93,6 +93,21 @@ enum Config {
         set { d.set(newValue, forKey: "openOnMac") }
     }
 
+    static var macStylePointers: Bool {
+        get { flag("macStylePointers", default: false) }
+        set { d.set(newValue, forKey: "macStylePointers") }
+    }
+
+    static var naturalTrackpad: Bool {
+        get { flag("naturalTrackpad", default: true) }
+        set { d.set(newValue, forKey: "naturalTrackpad") }
+    }
+
+    static var naturalMouse: Bool {
+        get { flag("naturalMouse", default: false) }
+        set { d.set(newValue, forKey: "naturalMouse") }
+    }
+
     /// The library shows what each machine looked like when it last ran,
     /// a picture of its screen kept in the machine's folder (preview.png).
     /// Off: none are taken, and any kept are removed. On unless switched
