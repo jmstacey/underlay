@@ -44,6 +44,14 @@ return the device to macOS. Unplugging or stopping the VM also ends the
 connection. Refresh the device list and copy a fresh command after
 reconnecting a device or starting another session.
 
+Alternatively, open **USB Devices** in Underlay’s macOS status menu. Select a
+device and approve the macOS administrator prompt. A checkmark on reopening
+the menu means the helper captured the device and dropped its privileges.
+To return it to macOS, eject any volumes in Linux, then select the checked
+device or **Take Back All Devices**. This disconnects the device; it does not
+unmount filesystems. **Sharing** still offers the Terminal workflow, which
+shows the helper’s output if the menu cannot confirm a connection.
+
 The helper supports control, bulk and interrupt transfers. A USB serial
 adapter with a matching Linux driver is a useful first test. Isochronous
 transfers, including most cameras and USB audio interfaces, are unsupported.
@@ -82,8 +90,12 @@ The helper checks the socket peer’s user and process ID, waits for kernel
 enumeration and requires exclusive capture. The helper
 drops privileges before decoding guest transfers. It bounds pending transfers
 and buffers, checks control packet lengths and rejects invalid endpoints.
-Review the command before running it. Treat processes running as your Mac
-user as trusted.
+Review the command before running it in Terminal. The menu launches the same
+helper after administrator approval, using `launchctl asuser` for access to
+USB interfaces in the Mac login session and `SUDO_UID` to name the account it
+must drop to. Releasing an attached device uses that account’s permissions,
+not administrator privileges. Treat processes running as your Mac user as
+trusted.
 
 Run `swift test --package-path host` and `cargo test -p underlay-proto usb`.
 On Linux run `cargo test -p underlay-agent usb`. On a Mac with a cached
@@ -92,9 +104,9 @@ to simulate USB enumeration and port release twice. That test exercises the
 guest and transport without capturing a physical device. Before promoting this beyond
 experimental, test exclusive capture after dropping privileges, simultaneous
 identical adapters, cable removal during I/O, failed guest enumeration,
-Control-C and shutdown followed by immediate use on the Mac. These hardware
-checks are outstanding. A signed helper with per-device approval and live
-release in Sharing would remove the Terminal step.
+Control-C, menu authorization and detach, and shutdown followed by immediate
+use on the Mac. These hardware checks are outstanding. A signed helper with
+per-device approval and live release in Sharing remains the long-term option.
 
 ## Sound
 
