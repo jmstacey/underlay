@@ -180,6 +180,7 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
             attachments.attach(device, in: selected.boot, app: self)
         }
     }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(menuNewMachine) { return library?.model.canOpenPicker == true }
         if item.action == #selector(menuToggleDevice(_:)) {

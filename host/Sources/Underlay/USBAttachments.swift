@@ -1,5 +1,5 @@
-// The menu is another way to start the bundled Terminal helper. It does
-// not change USB discovery, the guest transport, or the helper itself.
+// Start the same helper as Sharing, but ask macOS for administrator
+// approval without requiring the logged-in user to have sudo access.
 import AppKit
 import Foundation
 
@@ -26,7 +26,7 @@ final class USBAttachments {
         let executable = helper.resolvingSymlinksInPath().path
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/ps")
-        task.arguments = ["-axww", "-o", "uid=,pid=,command="]
+        task.arguments = ["-ww", "-U", String(getuid()), "-o", "uid=,pid=,command="]
         let out = Pipe()
         task.standardOutput = out
         task.standardError = FileHandle.nullDevice
@@ -63,7 +63,7 @@ final class USBAttachments {
         NSApp.activate()
         let ask = NSAlert()
         ask.messageText = "Give \(device.name) to Linux?"
-        ask.informativeText = "Linux gets exclusive access to this device. Eject any mounted Mac volumes first, and don’t share a keyboard or mouse you need to control the Mac."
+        ask.informativeText = "Linux gets exclusive access and can write to this device. Unmount any Mac volumes first, and don’t share a keyboard or mouse you need to control the Mac. macOS will ask for administrator approval."
         ask.addButton(withTitle: "Give to Linux")
         ask.addButton(withTitle: "Cancel")
         app.alertAboveGuest(ask)
@@ -134,7 +134,7 @@ final class USBAttachments {
         if attached(in: boot)[device.id] != nil { busy = false; return }
         guard DispatchTime.now() < deadline else {
             busy = false
-            report("Couldn’t confirm that Linux took \(device.name). Check that it’s still plugged in, or use Sharing’s Terminal command to see the helper’s output.", app: app)
+            report("Couldn’t confirm that Linux took \(device.name). Check that it’s still plugged in and its Mac volumes are unmounted, then try again.", app: app)
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) {
