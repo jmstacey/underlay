@@ -66,6 +66,23 @@ private func contact(_ id: Int, _ x: Double) -> Contact {
     #expect(mac.filter { $0.type == Evdev.rel }.map(\.value) == [-3])
 }
 
+@Test @MainActor func inputScalesRelativeMotionForGuestScale() {
+    var raw = [Proto.Event](), mac = [Proto.Event]()
+    let capture = PointerCapture(trackpad: nil, mouse: MouseInput { raw += $0 },
+                                 mouseMac: MouseInput { mac += $0 })
+    // BenQ at 225%: 2276x1280 guest logical pixels in a 2560x1440 view.
+    capture.motionScale = { CGSize(width: 2276.0 / 2560.0, height: 1280.0 / 1440.0) }
+    capture.moved(dx: 90, dy: 45)
+    #expect(raw.filter { $0.type == Evdev.rel }.map(\.value) == [80, 40])
+    capture.macStyle = true
+    capture.moved(dx: 90, dy: 45)
+    #expect(mac.filter { $0.type == Evdev.rel }.map(\.value) == [80, 40])
+    capture.motionScale = { CGSize(width: 0.5, height: 0.5) }
+    capture.moved(dx: 1, dy: 0)
+    capture.moved(dx: 1, dy: 0)
+    #expect(mac.filter { $0.type == Evdev.rel }.map(\.value) == [80, 40, 1])
+}
+
 @Test @MainActor func inputFocusLossDropsContactsAndLatePressure() {
     var events = [Proto.Event]()
     let pad = TrackpadInput(size: (14000, 8000)) { events += $0 }

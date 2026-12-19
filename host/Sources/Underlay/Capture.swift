@@ -321,10 +321,9 @@ final class MouseInput {
 
     init(send: @escaping ([Proto.Event]) -> Void) { self.send = send }
 
-    /// Motion in points. The guest's desktops are scaled as the Mac's
-    /// screens are and move the pointer in their scaled pixels, so a point
-    /// is one of those: the pointer goes as far as on macOS. `raw` takes the
-    /// motion as the device gave it, for Linux's own acceleration.
+    /// Motion in guest logical pixels, already scaled by the host from Mac
+    /// points for the output under the pointer. `raw` keeps the device's
+    /// motion for Linux's own acceleration.
     func move(dx: Double, dy: Double) {
         remainder.x += dx
         remainder.y += dy
@@ -458,6 +457,8 @@ final class PointerCapture {
     let trackpad: TrackpadInput?
     let mouse: MouseInput
     let mouseMac: MouseInput
+    /// Guest logical pixels per Mac point on the output under the pointer.
+    var motionScale: () -> CGSize = { CGSize(width: 1, height: 1) }
     var naturalTrackpad = true
     var naturalMouse = false
     private var touching = 0
@@ -526,7 +527,8 @@ final class PointerCapture {
 
     func moved(dx: Double, dy: Double) {
         if !macStyle, trackpad?.representsMotion() == true { return }
-        (macStyle ? mouseMac : mouse).move(dx: dx, dy: dy)
+        let scale = motionScale()
+        (macStyle ? mouseMac : mouse).move(dx: dx * scale.width, dy: dy * scale.height)
     }
 
     private func unaccelerated(_ e: NSEvent) -> (Double, Double) {
