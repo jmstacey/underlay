@@ -2,6 +2,15 @@ import Foundation
 import Testing
 @testable import Underlay
 
+@Test func diskCapacityRespectsExistingDisksAndRequestedGrowth() {
+    var machine = Machine(id: "disk", name: "Linux")
+    #expect(machine.diskCapacity(existingBytes: 0).size == 12)
+    #expect(machine.diskCapacity(existingBytes: 128 << 30).size == 128)
+    machine.diskGiB = 32
+    let growing = machine.diskCapacity(existingBytes: (12 << 30) + 1)
+    #expect(growing.minimum == 13 && growing.size == 32)
+}
+
 @Test func settingsPersistOnlyToTargetMachine() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
