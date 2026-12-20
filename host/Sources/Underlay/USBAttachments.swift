@@ -69,15 +69,17 @@ final class USBAttachments {
         ask.informativeText = "Linux gets exclusive access and can write to this device. Unmount any Mac volumes first, and don’t share a keyboard or mouse you need to control the Mac. macOS will ask for administrator approval."
         ask.addButton(withTitle: "Give to Linux")
         ask.addButton(withTitle: "Cancel")
-        guard prompt(ask, app: app) == .alertFirstButtonReturn, Boot.current == boot,
+        guard Ask.run(ask) == .alertFirstButtonReturn, Boot.current == boot,
               !app.stopping, !app.restarting else { return }
 
         let command = Self.attachCommand(device, uid: getuid(), helper: Bundled.usbHelper.path, boot: boot)
+        app.beginDialog(system: true)
         let result = await Task.detached { Self.authorize(command) }.value
+        app.endDialog()
         guard Boot.current == boot, !app.stopping, !app.restarting else { return }
         switch result {
         case .cancelled: return
-        case .failed(let message): report(message, app: app)
+        case .failed(let message): report(message)
         case .authorized:
             let deadline = DispatchTime.now() + .seconds(20)
             repeat {
@@ -87,7 +89,7 @@ final class USBAttachments {
                 try? await Task.sleep(for: .milliseconds(500))
             } while !Task.isCancelled
             if !Task.isCancelled {
-                report("Couldn’t confirm that Linux took \(device.name). Check that it’s still plugged in and its Mac volumes are unmounted, then try again.", app: app)
+                report("Couldn’t confirm that Linux took \(device.name). Check that it’s still plugged in and its Mac volumes are unmounted, then try again.")
             }
         }
     }
@@ -141,30 +143,23 @@ final class USBAttachments {
         ask.informativeText = "Eject any mounted volumes in Linux first. Taking a device back is like unplugging it, not unmounting it."
         ask.addButton(withTitle: "Take Back")
         ask.addButton(withTitle: "Cancel")
-        guard prompt(ask, app: app) == .alertFirstButtonReturn, Boot.current == boot else { return }
+        guard Ask.run(ask) == .alertFirstButtonReturn, Boot.current == boot else { return }
         let current = await Self.attached(in: boot)
-        guard Boot.current == boot else { return }
+        guard Boot.current == boot, !app.stopping, !app.restarting else { return }
         var failed = false
         for (id, pids) in targets {
             for pid in pids.intersection(current[id] ?? []) {
                 if kill(pid, SIGTERM) != 0, errno != ESRCH { failed = true }
             }
         }
-        if failed { report("Couldn’t take back one or more USB devices.", app: app) }
+        if failed { report("Couldn’t take back one or more USB devices.") }
     }
 
-    @MainActor private func report(_ message: String, app: App) {
+    @MainActor private func report(_ message: String) {
         let alert = NSAlert()
         alert.messageText = "USB Devices"
         alert.informativeText = message
         alert.addButton(withTitle: "OK")
-        _ = prompt(alert, app: app)
-    }
-
-    @MainActor private func prompt(_ alert: NSAlert, app: App) -> NSApplication.ModalResponse {
-        if app.guestVisible, !app.options.windowed { app.parkGuest() }
-        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
-        NSApp.activate()
-        return alert.runModal()
+        Ask.run(alert)
     }
 }
