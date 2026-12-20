@@ -36,7 +36,10 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
 
     /// Every Linux with what can be done with it, then the app's own.
     func menuNeedsUpdate(_ menu: NSMenu) {
-        guard menu === statusItem?.menu else { return }
+        guard menu === statusItem?.menu else {
+            if menu.supermenu === statusItem?.menu { updateUSBMenu(menu) }
+            return
+        }
         menu.removeAllItems()
         let chord: NSEvent.ModifierFlags = [.control, .option, .command]
         let add = { (title: String, action: Selector, key: String, symbol: String, to: NSMenu) -> NSMenuItem in
@@ -75,7 +78,8 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
         if options.bundled {
             let usb = menu.addItem(withTitle: "USB Devices", action: nil, keyEquivalent: "")
             usb.image = NSImage(systemSymbolName: "cable.connector", accessibilityDescription: nil)
-            usb.submenu = usbDevicesMenu()
+            usb.submenu = NSMenu()
+            usb.submenu?.delegate = self
 
             if !all.isEmpty { menu.addItem(.separator()) }
             _ = add(GuestAction.library.label, #selector(menuLibrary), "", GuestAction.library.symbol, menu)
@@ -119,17 +123,26 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
     @objc func menuSharing() { performGuestAction(.sharing) }
     @objc func menuResources() { performGuestAction(.resources) }
 
-    // Ticks are a fresh snapshot each time the status menu opens, including
-    // helpers launched from Sharing’s Terminal command for this boot.
-    private func usbDevicesMenu() -> NSMenu {
-        let menu = NSMenu()
+    private func updateUSBMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
         guard let boot = USBAttachments.Boot.current else {
             menu.addItem(withTitle: "USB Handoff Needs a Running Guest", action: nil, keyEquivalent: "")
-            return menu
+            return
         }
+        let loading = menu.addItem(withTitle: "Looking for USB Devices…", action: nil, keyEquivalent: "")
+        Task { @MainActor in
+            let attached = await USBAttachments.attached(in: boot)
+            let choices = try? await Task.detached { try USBChoice.scan() }.value
+            guard loading.menu === menu else { return }
+            guard USBAttachments.Boot.current == boot else { loading.title = "Machine changed. Reopen USB Devices."; return }
+            menu.removeItem(loading)
+            populateUSBMenu(menu, boot: boot, choices: choices, attached: attached)
+        }
+    }
+
+    private func populateUSBMenu(_ menu: NSMenu, boot: USBAttachments.Boot, choices: [USBChoice]?,
+                                 attached: [String: Set<pid_t>]) {
         let attachments = USBAttachments.shared
-        let attached = attachments.attached(in: boot)
-        let choices = try? USBChoice.scan()
         if attachments.busy {
             menu.addItem(withTitle: "USB Handoff in Progress…", action: nil, keyEquivalent: "")
         }
@@ -153,7 +166,6 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
             all.target = self
             all.representedObject = boot
         }
-        return menu
     }
 
     private struct USBMenuSelection {
@@ -164,20 +176,22 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
     @objc func menuDetachDevices(_ item: NSMenuItem) {
         guard let boot = item.representedObject as? USBAttachments.Boot,
               USBAttachments.Boot.current == boot else { return }
-        let attachments = USBAttachments.shared
-        attachments.detach(Set(attachments.attached(in: boot).keys), in: boot, app: self)
+        Task { await USBAttachments.shared.detach(in: boot, app: self) }
     }
 
     @objc func menuToggleDevice(_ item: NSMenuItem) {
         guard let selected = item.representedObject as? USBMenuSelection,
               USBAttachments.Boot.current == selected.boot else { return }
-        let attachments = USBAttachments.shared
-        if item.state == .on {
-            attachments.detach([selected.choice.id], in: selected.boot, app: self)
-        } else if guestState.run == .running,
-                  attachments.attached(in: selected.boot)[selected.choice.id] == nil,
-                  let choices = try? USBChoice.scan(), let device = selected.choice.current(in: choices) {
-            attachments.attach(device, in: selected.boot, app: self)
+        let detach = item.state == .on
+        Task { @MainActor in
+            let attachments = USBAttachments.shared
+            if detach {
+                await attachments.detach(selected.choice.id, in: selected.boot, app: self)
+            } else if await USBAttachments.attached(in: selected.boot)[selected.choice.id] == nil,
+                      let choices = try? await Task.detached(operation: { try USBChoice.scan() }).value,
+                      let device = selected.choice.current(in: choices), guestState.run == .running {
+                await attachments.attach(device, in: selected.boot, app: self)
+            }
         }
     }
 

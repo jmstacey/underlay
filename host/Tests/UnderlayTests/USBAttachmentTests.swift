@@ -6,6 +6,13 @@ private let id = "1234:abcd@12345678-0000000100001234"
 private let helper = "/Jon's Apps/Underlay.app/Contents/Helpers/underlay-usb"
 private let boot = USBAttachments.Boot(socket: "/tmp/with space/usb-this-boot", pid: 42)
 
+@Test @MainActor func usbMenuIgnoresStaleBootBeforeDiscovery() async {
+    let app = App(options: Options())
+    let attachments = USBAttachments()
+    await attachments.detach(in: boot, app: app)
+    #expect(!attachments.busy)
+}
+
 @Test func usbMenuMatchesOnlyTheDroppedHelperForThisBoot() {
     let args = "attach --socket \(boot.socket) --pid \(boot.pid) \(id)"
     func match(_ line: String) -> (String, pid_t)? {
