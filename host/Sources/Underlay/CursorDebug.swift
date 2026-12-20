@@ -47,7 +47,10 @@ final class CursorDebug: NSView {
         layer?.zPosition = 40
         autoresizingMask = [.width, .height]
         isHidden = true
-        let tick = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in self?.refresh() }
+        let tick = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            self.refresh()
+        }
         // .common: redraw while a mouse button is held or a menu is open too.
         RunLoop.main.add(tick, forMode: .common)
     }
