@@ -21,7 +21,11 @@ final class USBAttachments {
     // Inspect the actual helper, not a sudo/launchctl wrapper. The helper
     // gives up root after capture, so a tick (and a possible detach) only
     // appears once it belongs to this Mac account. No root signal is needed.
-    func attached(in boot: Boot) -> [String: Set<pid_t>] {
+    static func attached(in boot: Boot) async -> [String: Set<pid_t>] {
+        await Task.detached { scan(boot) }.value
+    }
+
+    private static func scan(_ boot: Boot) -> [String: Set<pid_t>] {
         let helper = Bundled.usbHelper
         let executable = helper.resolvingSymlinksInPath().path
         let task = Process()
@@ -56,33 +60,34 @@ final class USBAttachments {
         return (id, pid)
     }
 
-    func attach(_ device: USBChoice, in boot: Boot, app: App) {
+    @MainActor func attach(_ device: USBChoice, in boot: Boot, app: App) async {
         guard !busy, !app.stopping, !app.restarting, Boot.current == boot else { return }
         busy = true
+        defer { busy = false }
         let ask = NSAlert()
         ask.messageText = "Give \(device.name) to Linux?"
         ask.informativeText = "Linux gets exclusive access and can write to this device. Unmount any Mac volumes first, and don’t share a keyboard or mouse you need to control the Mac. macOS will ask for administrator approval."
         ask.addButton(withTitle: "Give to Linux")
         ask.addButton(withTitle: "Cancel")
         guard prompt(ask, app: app) == .alertFirstButtonReturn, Boot.current == boot,
-              !app.stopping, !app.restarting else {
-            busy = false
-            return
-        }
+              !app.stopping, !app.restarting else { return }
 
         let command = Self.attachCommand(device, uid: getuid(), helper: Bundled.usbHelper.path, boot: boot)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = Self.authorize(command)
-            DispatchQueue.main.async {
-                switch result {
-                case .authorized:
-                    self.waitForCapture(device, in: boot, until: DispatchTime.now() + DispatchTimeInterval.seconds(20), app: app)
-                case .cancelled:
-                    self.busy = false
-                case .failed(let message):
-                    self.busy = false
-                    self.report(message, app: app)
-                }
+        let result = await Task.detached { Self.authorize(command) }.value
+        guard Boot.current == boot, !app.stopping, !app.restarting else { return }
+        switch result {
+        case .cancelled: return
+        case .failed(let message): report(message, app: app)
+        case .authorized:
+            let deadline = DispatchTime.now() + .seconds(20)
+            repeat {
+                let devices = await Self.attached(in: boot)
+                guard Boot.current == boot, !app.stopping, !app.restarting, devices[device.id] == nil else { return }
+                if DispatchTime.now() >= deadline { break }
+                try? await Task.sleep(for: .milliseconds(500))
+            } while !Task.isCancelled
+            if !Task.isCancelled {
+                report("Couldn’t confirm that Linux took \(device.name). Check that it’s still plugged in and its Mac volumes are unmounted, then try again.", app: app)
             }
         }
     }
@@ -124,25 +129,12 @@ final class USBAttachments {
         return .failed(message.isEmpty ? "Couldn’t authorize USB handoff." : message)
     }
 
-    private func waitForCapture(_ device: USBChoice, in boot: Boot, until deadline: DispatchTime, app: App) {
-        guard Boot.current == boot, !app.stopping, !app.restarting else { busy = false; return }
-        if attached(in: boot)[device.id] != nil { busy = false; return }
-        guard DispatchTime.now() < deadline else {
-            busy = false
-            report("Couldn’t confirm that Linux took \(device.name). Check that it’s still plugged in and its Mac volumes are unmounted, then try again.", app: app)
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) {
-            self.waitForCapture(device, in: boot, until: deadline, app: app)
-        }
-    }
-
-    func detach(_ selection: Set<String>, in boot: Boot, app: App) {
+    @MainActor func detach(_ id: String? = nil, in boot: Boot, app: App) async {
         guard !busy, Boot.current == boot else { return }
-        let targets = attached(in: boot).filter { selection.contains($0.key) }
-        guard !targets.isEmpty else { return }
         busy = true
         defer { busy = false }
+        let targets = await Self.attached(in: boot).filter { id == nil || $0.key == id }
+        guard Boot.current == boot, !targets.isEmpty else { return }
         let ask = NSAlert()
         ask.alertStyle = .warning
         ask.messageText = targets.count == 1 ? "Take Back USB Device?" : "Take Back \(targets.count) USB Devices?"
@@ -150,7 +142,8 @@ final class USBAttachments {
         ask.addButton(withTitle: "Take Back")
         ask.addButton(withTitle: "Cancel")
         guard prompt(ask, app: app) == .alertFirstButtonReturn, Boot.current == boot else { return }
-        let current = attached(in: boot)
+        let current = await Self.attached(in: boot)
+        guard Boot.current == boot else { return }
         var failed = false
         for (id, pids) in targets {
             for pid in pids.intersection(current[id] ?? []) {
@@ -160,7 +153,7 @@ final class USBAttachments {
         if failed { report("Couldn’t take back one or more USB devices.", app: app) }
     }
 
-    private func report(_ message: String, app: App) {
+    @MainActor private func report(_ message: String, app: App) {
         let alert = NSAlert()
         alert.messageText = "USB Devices"
         alert.informativeText = message
@@ -168,7 +161,7 @@ final class USBAttachments {
         _ = prompt(alert, app: app)
     }
 
-    private func prompt(_ alert: NSAlert, app: App) -> NSApplication.ModalResponse {
+    @MainActor private func prompt(_ alert: NSAlert, app: App) -> NSApplication.ModalResponse {
         if app.guestVisible, !app.options.windowed { app.parkGuest() }
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         NSApp.activate()
