@@ -30,19 +30,24 @@ still need separate verification.
 
 ## USB device handoff (experimental)
 
-Start the machine and open **USB Devices** in the Mac menu, or open **Sharing** and
-select **Find USB Devices**. Identify the external device by name, vendor,
-product and port. Eject any mounted volumes on the Mac before handing over a
-drive. Avoid the keyboard or mouse you need to control the Mac. Give a trusted
-guest access only to devices it should control completely.
+Start the machine and open **USB Devices** in Underlay’s Mac menu. Identify the
+external device by name, vendor, product and port. Unmount any Mac volumes
+before handing over a drive. Avoid the keyboard or mouse you need to control
+the Mac. Linux can write to the device, so only share it with a trusted guest.
 
-Select **Copy Attach Command** and inspect the command before running it in
-Mac Terminal. The command uses `sudo` to capture that one device. The helper
-stays in the foreground. In Linux, check `lsusb` or `journalctl -k` for
-enumeration. Eject any guest volumes, then press Control-C in Mac Terminal to
-return the device to macOS. You can also select a checked device in the menu after ejecting its volumes in Linux. Unplugging or stopping the VM also ends the
-connection. Refresh the device list and copy a fresh command after
-reconnecting a device or starting another session.
+Select the device, choose **Give to Linux**, then approve the macOS
+administrator prompt. You don’t need sudo access to use the menu. A checkmark
+means the helper captured the device, not that Linux mounted a filesystem.
+Check `lsusb` or `journalctl -k` for enumeration. To return a device, eject any
+volumes in Linux, then select the checked device or **Take Back All Devices**.
+Taking a device back is like unplugging it, not unmounting it.
+
+For Terminal diagnostics, open **Sharing** and select **Find USB Devices**
+and **Copy Attach Command**. Inspect the `sudo` command before running it in
+Mac Terminal. The helper stays in the foreground; eject any guest volumes
+before pressing Control-C to return the device. Refresh the list and copy a
+fresh command after reconnecting a device or starting another session.
+Unplugging the device or stopping the VM also ends the connection.
 
 The helper supports control, bulk and interrupt transfers. A USB serial
 adapter with a matching Linux driver is a useful first test. Isochronous
@@ -82,8 +87,9 @@ The helper checks the socket peer’s user and process ID, waits for kernel
 enumeration and requires exclusive capture. The helper
 drops privileges before decoding guest transfers. It bounds pending transfers
 and buffers, checks control packet lengths and rejects invalid endpoints.
-Review the command before running it. Treat processes running as your Mac
-user as trusted.
+The menu launches the same helper in the Mac user’s login session after
+administrator approval. Releasing a device uses that account’s permissions,
+not administrator privileges. Treat processes running as your Mac user as trusted.
 
 Run `swift test --package-path host` and `cargo test -p underlay-proto usb`.
 On Linux run `cargo test -p underlay-agent usb`. On a Mac with a cached
@@ -92,9 +98,8 @@ to simulate USB enumeration and port release twice. That test exercises the
 guest and transport without capturing a physical device. Before promoting this beyond
 experimental, test exclusive capture after dropping privileges, simultaneous
 identical adapters, cable removal during I/O, failed guest enumeration,
-Control-C and shutdown followed by immediate use on the Mac. These hardware
-checks are outstanding. A signed helper with per-device approval and live
-release in Sharing would remove the Terminal step.
+Control-C, menu authorization and return, and shutdown followed by immediate
+use on the Mac. These hardware checks are outstanding.
 
 ## Sound
 

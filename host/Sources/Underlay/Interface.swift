@@ -185,7 +185,7 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
                 await attachments.detach(selected.choice.id, in: selected.boot, app: self)
             } else if await USBAttachments.attached(in: selected.boot)[selected.choice.id] == nil,
                       guestState.run == .running {
-                await attachments.copyCommand(selected.choice, in: selected.boot, app: self)
+                await attachments.attach(selected.choice, in: selected.boot, app: self)
             }
         }
     }
