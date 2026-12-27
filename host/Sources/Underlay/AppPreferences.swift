@@ -9,6 +9,7 @@ final class AppPreferences: ObservableObject {
     var diagnostics: () -> Diagnostics? = { nil }
     var onLogs: () -> Void = {}
     var onDisplays: () -> Void = {}
+    var onPreviews: () -> Void = {}
 
     @Published var clipToLinux: Bool { didSet { Config.clipboardToLinux = clipToLinux } }
     @Published var clipToMac: Bool { didSet { Config.clipboardToMac = clipToMac } }
@@ -23,6 +24,13 @@ final class AppPreferences: ObservableObject {
     @Published var edgeBar: Bool { didSet { d.set(edgeBar, forKey: "edgeBar") } }
     @Published var hud: Bool { didSet { d.set(hud, forKey: "hud"); onHUD() } }
     @Published var startAtLogin: Bool { didSet { if startAtLogin != Config.startAtLogin { Config.startAtLogin = startAtLogin } } }
+    @Published var previews = Config.previews {
+        didSet {
+            guard previews != Config.previews else { return }
+            Config.previews = previews
+            if !previews { onPreviews() }
+        }
+    }
 
     @Published private(set) var access = RequiredAccess.current()
     /// As the app's settings have them, for every machine without its own.
@@ -202,6 +210,10 @@ struct GeneralTab: View {
             }
             SettingsGroup("All machines") {
                 Toggle("Use the Mac’s time zone", isOn: $model.followTimeZone)
+                Toggle(isOn: $model.previews) {
+                    Text("Show screen previews in the library")
+                    Text("Turning this off removes saved previews for all machines.")
+                }
             }
             if Bundled.isBundle {
                 SettingsGroup("Terminal") {
