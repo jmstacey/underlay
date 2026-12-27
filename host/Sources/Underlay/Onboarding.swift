@@ -176,7 +176,7 @@ private struct HardwareSheet: View {
                     in: 1...ProcessInfo.processInfo.activeProcessorCount)
             Stepper("Memory: \(hardware.memoryGB) GB", value: $hardware.memoryGB,
                     in: 2...max(4, Int(ProcessInfo.processInfo.physicalMemory >> 30) - 2))
-            Stepper("System disk: \(hardware.diskGB) GB", value: $hardware.diskGB, in: Machine.defaultDiskGB...4096, step: 16)
+            Stepper("System disk: \(hardware.diskGB) GB", value: $hardware.diskGB, in: Machine.defaultDiskGB...4096, step: 4)
             Note("Disk space is used as needed. You can increase capacity later.")
             HStack {
                 Spacer()
