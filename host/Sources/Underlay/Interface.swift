@@ -17,7 +17,9 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
     func setupStatusItem() {
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.autosaveName = "Underlay"
         item.button?.image = Brand.menuBarImage()
+        item.button?.setAccessibilityLabel("Underlay")
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
@@ -37,7 +39,7 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
     /// Every Linux with what can be done with it, then the app's own.
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === statusItem?.menu else {
-            if menu.supermenu === statusItem?.menu { updateUSBMenu(menu) }
+            updateUSBMenu(menu)
             return
         }
         menu.removeAllItems()
@@ -66,10 +68,7 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
             if options.bundled, run == .running, library?.model.setup == nil {
                 menu.addItem(.separator())
                 _ = add(GuestAction.sharing.label, #selector(menuSharing), "", GuestAction.sharing.symbol, menu)
-                let usb = menu.addItem(withTitle: "USB Devices", action: nil, keyEquivalent: "")
-                usb.image = NSImage(systemSymbolName: "cable.connector", accessibilityDescription: nil)
-                usb.submenu = NSMenu()
-                usb.submenu?.delegate = self
+                addUSBMenu(to: menu)
                 menu.addItem(.separator())
             }
             if run == .running, library?.model.setup == nil {
@@ -122,6 +121,14 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
     }
     @objc func menuLibrary() { performGuestAction(.library) }
     @objc func menuSharing() { performGuestAction(.sharing) }
+
+    private func addUSBMenu(to menu: NSMenu) {
+        let item = menu.addItem(withTitle: "USB Devices", action: nil, keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: "cable.connector", accessibilityDescription: nil)
+        let devices = NSMenu(title: item.title)
+        devices.delegate = self
+        item.submenu = devices
+    }
 
     private func updateUSBMenu(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -289,6 +296,7 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
         if guest {
             app.addItem(.separator())
             app.addItem(withTitle: "Settings", action: #selector(menuSettings), keyEquivalent: ",").target = self
+            if options.bundled { addUSBMenu(to: app) }
         }
         app.addItem(.separator())
         app.addItem(withTitle: vm?.isRunning == true ? "Power Off Linux and Quit" : "Quit Underlay",
