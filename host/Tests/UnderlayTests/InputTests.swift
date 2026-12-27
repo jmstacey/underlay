@@ -79,6 +79,25 @@ private func contact(_ id: Int, _ x: Double) -> Contact {
     #expect(events.filter { $0.type == Evdev.rel }.map(\.value) == [1])
 }
 
+@Test func macStyleHandoffDoesNotWarpTheCursorToTheScreenEdge() {
+    let pointer = CGPoint(x: 400, y: 250)
+    let picture = CGRect(x: 100, y: 100, width: 800, height: 600)
+    let edge = CGPoint(x: 999, y: 300)
+    #expect(PointerCapture.parkingPoint(at: pointer, in: picture, macStyle: true, fallback: edge) == nil)
+    #expect(PointerCapture.parkingPoint(at: pointer, in: picture, macStyle: false, fallback: edge) == edge)
+    #expect(PointerCapture.parkingPoint(at: .zero, in: picture, macStyle: true, fallback: edge) == picture.origin)
+}
+
+@Test @MainActor func macStylePreciseScrollUsesTheOriginalScale() throws {
+    var events = [Proto.Event]()
+    let mouse = MouseInput { events += $0 }
+    let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                     wheel1: 12, wheel2: 0, wheel3: 0))
+    let event = try #require(NSEvent(cgEvent: wheel))
+    mouse.scroll(event, raw: false, natural: false)
+    #expect(events.filter { $0.code == Evdev.relWheelHiRes }.map { abs($0.value) } == [120])
+}
+
 @Test @MainActor func macMotionScalesWithoutMovingTheRawMouse() {
     var raw = [Proto.Event](), mac = [Proto.Event]()
     let capture = PointerCapture(trackpad: nil, mouse: MouseInput { raw += $0 }, mouseMac: MouseInput { mac += $0 })

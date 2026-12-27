@@ -347,7 +347,7 @@ final class MouseInput {
         if raw, let delta = rawScroll(e) {
             events = wheel.events(x: delta.x, y: delta.y, precise: e.hasPreciseScrollingDeltas)
         } else {
-            events = wheel.events(e, natural: !raw && natural)
+            events = wheel.events(e, natural: !raw && natural, pointsPerNotch: raw ? 36 : 12)
         }
         if !events.isEmpty { send(events + [Evdev.report]) }
     }
@@ -494,6 +494,18 @@ final class PointerCapture {
         self.trackpad = trackpad
         self.mouse = mouse
         self.mouseMac = mouseMac
+    }
+
+    /// An edge warp can be included in AppKit’s next accelerated delta.
+    static func parkingPoint(at pointer: CGPoint, in picture: CGRect?, macStyle: Bool, fallback: CGPoint) -> CGPoint? {
+        let park: CGPoint
+        if macStyle, let picture, !picture.isEmpty {
+            park = CGPoint(x: min(max(pointer.x, picture.minX), picture.maxX),
+                           y: min(max(pointer.y, picture.minY), picture.maxY))
+        } else {
+            park = fallback
+        }
+        return park == pointer ? nil : park
     }
 
     /// Takes the pointer: the Mac's cursor stays at `park`, hidden, and
