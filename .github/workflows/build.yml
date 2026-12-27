@@ -28,6 +28,11 @@ jobs:
       - run: bash guest/tests/plasma-stop.sh
       - run: bash guest/tests/plasma-session.sh
       - run: python3 guest/tests/plasma-scale.py
+      - name: Test guest kit installation and recovery
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools
+          guest/tests/kit.sh
       - id: kept
         uses: actions/cache@v6
         with:
@@ -101,7 +106,8 @@ jobs:
         with:
           name: guest
           path: target/guest
-      - run: guest/tests/kit.sh
+      - name: Test guest kit archives on macOS
+        run: guest/tests/kit.sh --archives-only
       - name: Verify the guest build
         run: (cd target/guest && test -f pkgs/underlay-camera-*.pkg.tar.* && shasum -a 256 -c SHA256SUMS)
       # With the certificate the releases are signed with, macOS keeps the
