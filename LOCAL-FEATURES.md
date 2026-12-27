@@ -15,7 +15,13 @@ Upstream reviewed: `seg6/underlay` `main` at `8d394bf` (0.4.0). Integration base
 | `feat/cursor-debug` (local only) | No dual-cursor diagnostic overlay upstream. | Keep. | Old patch present; not ported to 0.4.0. |
 | Swift build workaround (integration only) | `dist/dev-build.sh` builds unmodified 0.4.0 with the local Swift toolchain. | Drop the standalone workaround when rebuilding. | No; current `personal` is still on the pre-0.4.0 base. |
 
-The three retired topic tips are recoverable under `archive/upstream-0.4.0/<topic>` in Downloads. Retiring a branch name did not remove its changes from the old `personal` build. No 0.4.0 `personal` rebuild or deployment has happened. Upstream's dev build and isolated library snapshots passed; live VM and USB handoff were not tested.
+The three retired topic tips are recoverable under `archive/upstream-0.4.0/<topic>` in Downloads. Retiring a branch name did not remove its changes from the old `personal` build. No 0.4.0 `personal` rebuild or deployment has happened.
+
+## 0.4.0 dialog-test build
+
+`test/0.4.0-upstream-dialogs` at `872ecfa77764368d1a8627e960a51d24ac22949f` contains previews off, 12 GiB disks, Mac-style input with upstream pointer handoff/recovery, direct USB menu attachment, and the dual-cursor overlay. It excludes the local dialog patch and the old Swift workaround. The commits are on the test branch only, not applied to `personal`.
+
+The bundle is `~/Downloads/Underlay/target/dialog-test/underlay-dev.app`, with the development bundle ID and separate app data. The host build, 173 Swift tests, 56 Rust tests, three library snapshots, and bundle verification (including the rebuilt Linux agent in the guest kit and both initramfs images) passed. No live guest boot, Touch ID, disk unlock, or physical USB handoff was tested. For a dialog test, use a disposable VM and check what stays visible, whether Linux receives input during the prompt, and where focus goes after dismissal.
 
 ## Retirement record: upstream v0.4.0
 
