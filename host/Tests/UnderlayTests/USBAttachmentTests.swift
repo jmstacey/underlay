@@ -1,10 +1,25 @@
-import Foundation
+import AppKit
 import Testing
 @testable import Underlay
 
 private let id = "1234:abcd@12345678-0000000100001234"
 private let helper = "/Jon's Apps/Underlay.app/Contents/Helpers/underlay-usb"
 private let boot = USBAttachments.Boot(socket: "/tmp/with space/usb-this-boot", pid: 42)
+
+@Test @MainActor func usbMenuIsAvailableFromTheApplicationMenu() throws {
+    let application = NSApplication.shared
+    let previous = application.mainMenu
+    defer { application.mainMenu = previous }
+    var options = Options()
+    options.bundled = true
+    let app = App(options: options)
+    app.installMainMenu(true)
+    let devices = try #require(application.mainMenu?.item(withTitle: "Underlay")?.submenu?
+        .item(withTitle: "USB Devices")?.submenu)
+    #expect(devices.delegate === app)
+    app.menuNeedsUpdate(devices)
+    #expect(devices.items.first?.title == "Start Linux to share USB devices")
+}
 
 @Test @MainActor func usbMenuIgnoresStaleBootBeforeDiscovery() async throws {
     let app = App(options: Options())
