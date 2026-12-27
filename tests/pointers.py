@@ -11,15 +11,16 @@ def check_pointers(conn, guest, frame):
         conn.sendall(frame(2, struct.pack("<I", device) + payload + bytes(8)))
 
     # Query the state after SYN_REPORT, without a desktop consuming any events.
-    def check(x, y, pressed):
+    def check(x, y, pressed, mac_pressed=False):
         guest(f"""python3 - <<'PY'
 import fcntl, struct, time
 from pathlib import Path
 devices = {{(p / "device/name").read_text().strip(): "/dev/input/" + p.name
            for p in Path("/sys/class/input").glob("event*")}}
-with open(devices["Underlay Pointer"], "rb") as pointer, \\
+with open(devices["Underlay Trackpad Follows the Mac"], "rb") as pointer, \\
      open(devices["Underlay Mouse"], "rb") as raw, \\
-     open(devices["Underlay Trackpad"], "rb") as pad:
+     open(devices["Underlay Trackpad"], "rb") as pad, \\
+     open(devices["Underlay Mouse Follows the Mac"], "rb") as mac:
     def button(dev):
         return bool(int.from_bytes(fcntl.ioctl(dev, 0x80604518, bytes(96)), "little") & (1 << 272))
     def axis(code):
@@ -27,8 +28,8 @@ with open(devices["Underlay Pointer"], "rb") as pointer, \\
     for _ in range(100):
         # EVIOCGMTSLOTS with ABS_MT_TRACKING_ID for slots zero and one.
         contacts = struct.unpack("3i", fcntl.ioctl(pad, 0x800c450a, struct.pack("3i", 57, 0, 0)))[1:]
-        state = (axis(0), axis(1), button(raw), button(pad), contacts)
-        if state == ({x}, {y}, False, {pressed}, {(17, 18) if pressed else (-1, -1)}):
+        state = (axis(0), axis(1), button(raw), button(pad), button(mac), contacts)
+        if state == ({x}, {y}, False, {pressed}, {mac_pressed}, {(17, 18) if pressed else (-1, -1)}):
             break
         time.sleep(.02)
     else:
@@ -50,5 +51,10 @@ PY""")
         report(0x40, [(3, 47, 0), (3, 57, -1), (3, 47, 1), (3, 57, -1),
                       (1, 330, 0), (1, 333, 0), (1, 272, 0)])
     send(2, 3, 0, 6789)
+    send(0x42, 1, 272, 1)
+    try:
+        check(6789, 5678, False, mac_pressed=True)
+    finally:
+        send(0x42, 1, 272, 0)
     check(6789, 5678, False)
-    print("Cross-display pointer, two raw contacts, trackpad click and release and 128-pixel DRM cursor passed", flush=True)
+    print("Cross-display pointer, raw contacts, independent Mac mouse and 128-pixel DRM cursor passed", flush=True)
