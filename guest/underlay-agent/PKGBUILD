@@ -25,13 +25,13 @@ prepare() {
 
 build() {
   _workspace
-  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$srcdir/target"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="${UNDERLAY_AGENT_TARGET:-$srcdir/target}"
   cargo build --frozen --release -p underlay-agent
   "${CC:-cc}" $CPPFLAGS $CFLAGS $LDFLAGS -std=c17 -Wall -Wextra "$srcdir/webcam.c" -lkmod -o "$srcdir/webcam"
 }
 
 package() {
-  install -Dm755 "$srcdir/target/release/underlay-agent" "$pkgdir/usr/lib/underlay/underlay-agent"
+  install -Dm755 "${UNDERLAY_AGENT_TARGET:-$srcdir/target}/release/underlay-agent" "$pkgdir/usr/lib/underlay/underlay-agent"
   # The same program under another name: has the Mac open something.
   install -d "$pkgdir/usr/bin"
   ln -s ../lib/underlay/underlay-agent "$pkgdir/usr/bin/mac-open"
