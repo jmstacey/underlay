@@ -337,7 +337,11 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
             let l = LibraryWindow()
             l.model.state = { [weak self] in self?.guestState ?? (nil, .off) }
             let preferences = l.model.preferences
-            preferences.onPrefs = { [weak self] in self?.prefs.resend() }
+            preferences.onPrefs = { [weak self] in
+                self?.prefs.resend()
+                self?.capture.macStyle = Config.macStylePointers
+                Bridge.postPointerPreferences()
+            }
             preferences.diagnostics = { [weak self] in self?.diagnostics() }
             preferences.onLogs = { [weak self] in self?.showLogs() }
             preferences.onDisplays = { [weak self] in

@@ -19,6 +19,9 @@ final class AppPreferences: ObservableObject {
     @Published var commandStatus = Bundled.terminal.status
     @Published var commandFailure: String?
     @Published var followTimeZone: Bool { didSet { d.set(followTimeZone, forKey: "followTimeZone"); onPrefs() } }
+    @Published var macStylePointers = Config.macStylePointers { didSet { Config.macStylePointers = macStylePointers; onPrefs() } }
+    @Published var naturalTrackpad = Config.naturalTrackpad { didSet { Config.naturalTrackpad = naturalTrackpad; onPrefs() } }
+    @Published var naturalMouse = Config.naturalMouse { didSet { Config.naturalMouse = naturalMouse; onPrefs() } }
     @Published var startAtLogin: Bool { didSet { if startAtLogin != Config.startAtLogin { Config.startAtLogin = startAtLogin } } }
 
     @Published private(set) var access = RequiredAccess.current()
@@ -199,6 +202,14 @@ struct GeneralTab: View {
                                          : "Set up Touch ID on this Mac first.")
                 }.disabled(!touch.available && !touch.enabled)
                 if !model.access.keys { ShortcutAccess() }
+            }
+            SettingsGroup("Mouse and trackpad") {
+                Toggle(isOn: $model.macStylePointers) {
+                    Text("Behave like the Mac")
+                    Text("Use macOS acceleration and momentum scrolling in full screen.")
+                }
+                Toggle("Natural scrolling on the trackpad", isOn: $model.naturalTrackpad)
+                Toggle("Natural scrolling with a mouse", isOn: $model.naturalMouse)
             }
             if Bundled.isBundle {
                 SettingsGroup { TerminalCommandRow(model: model) }

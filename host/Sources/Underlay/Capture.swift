@@ -342,12 +342,12 @@ final class MouseInput {
         send([.init(type: Evdev.key, code: code, value: down ? 1 : 0), Evdev.report])
     }
 
-    func scroll(_ e: NSEvent) {
+    func scroll(_ e: NSEvent, raw: Bool, natural: Bool) {
         let events: [Proto.Event]
-        if let delta = rawScroll(e) {
+        if raw, let delta = rawScroll(e) {
             events = wheel.events(x: delta.x, y: delta.y, precise: e.hasPreciseScrollingDeltas)
         } else {
-            events = wheel.events(e)
+            events = wheel.events(e, natural: !raw && natural)
         }
         if !events.isEmpty { send(events + [Evdev.report]) }
     }
@@ -459,10 +459,25 @@ final class PointerCapture {
     let mouse: MouseInput
     /// Guest logical pixels per Mac point on the output under the pointer.
     var motionScale: () -> CGSize = { CGSize(width: 1, height: 1) }
+    let mouseMac: MouseInput
+    private var touching = 0
+    private var touched = Date.distantPast
     private(set) var on = false
+    var macStyle = false {
+        didSet {
+            guard macStyle != oldValue else { return }
+            touching = 0
+            touched = .distantPast
+            guard on else { return }
+            trackpad?.enable(!macStyle)
+            mouse.releaseAll()
+            mouseMac.releaseAll()
+        }
+    }
     private var capturedAt: TimeInterval = 0
 
     func acceptsMotion(at time: TimeInterval) -> Bool { time >= capturedAt }
+
     private var hidden = false
     /// A dialog of the app's or the Mac's is up: the guest takes no input
     /// from the Mac's keyboard or pointer until it is answered.
@@ -470,14 +485,15 @@ final class PointerCapture {
 
     func dragging(_ type: NSEvent.EventType, buttons: Int) -> Bool {
         type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged
-            || buttons != 0 || mouse.buttonDown || trackpad?.buttonDown == true
+            || buttons != 0 || mouse.buttonDown || mouseMac.buttonDown || trackpad?.buttonDown == true
     }
     /// Logs where pointer events go (UNDERLAY_INPUT_LOG=1).
     let log = ProcessInfo.processInfo.environment["UNDERLAY_INPUT_LOG"] == "1"
 
-    init(trackpad: TrackpadInput?, mouse: MouseInput) {
+    init(trackpad: TrackpadInput?, mouse: MouseInput, mouseMac: MouseInput) {
         self.trackpad = trackpad
         self.mouse = mouse
+        self.mouseMac = mouseMac
     }
 
     /// Takes the pointer: the Mac's cursor stays at `park`, hidden, and
@@ -489,7 +505,7 @@ final class PointerCapture {
         guard CGAssociateMouseAndMouseCursorPosition(0) == .success else { return }
         on = true
         capturedAt = sampledAt
-        trackpad?.enable(true)
+        trackpad?.enable(!macStyle)
         if let park { CGWarpMouseCursorPosition(park) }
         if !hidden { NSCursor.hide(); hidden = true }
         if log { NSLog("Underlay: the guest has the pointer") }
@@ -499,6 +515,8 @@ final class PointerCapture {
     func end(at point: CGPoint?) {
         guard on else { return }
         on = false
+        touching = 0
+        touched = .distantPast
         // Return the system cursor before waiting for a raw input lock
         // or writing any release events to an unresponsive guest.
         if let point { CGWarpMouseCursorPosition(point) }
@@ -506,18 +524,19 @@ final class PointerCapture {
         if hidden { NSCursor.unhide(); hidden = false }
         trackpad?.enable(false)
         mouse.releaseAll()
+        mouseMac.releaseAll()
         if log { NSLog("Underlay: macOS has the pointer") }
     }
 
     func moved(_ e: NSEvent) {
-        let (dx, dy) = unaccelerated(e)
+        let (dx, dy) = macStyle ? (e.deltaX, e.deltaY) : unaccelerated(e)
         moved(dx: dx, dy: dy)
     }
 
     func moved(dx: Double, dy: Double) {
-        if trackpad?.representsMotion() == true { return }
+        if !macStyle, trackpad?.representsMotion() == true { return }
         let scale = motionScale()
-        mouse.move(dx: dx * scale.width, dy: dy * scale.height)
+        (macStyle ? mouseMac : mouse).move(dx: dx * scale.width, dy: dy * scale.height)
     }
 
     private func unaccelerated(_ e: NSEvent) -> (Double, Double) {
@@ -529,6 +548,10 @@ final class PointerCapture {
     }
 
     func button(_ e: NSEvent, down: Bool) {
+        if macStyle {
+            if let code = Evdev.button(e.buttonNumber) { mouseMac.button(code, down: down) }
+            return
+        }
         let trackpad = self.trackpad?.representsMotion() == true
         if !trackpad, e.subtype == .touch, e.buttonNumber == 0, let pad = self.trackpad {
             // With no touch feed a tap is a mouse click. Deduplicate it
@@ -549,18 +572,31 @@ final class PointerCapture {
         }
     }
 
+    static func trackpadScroll(_ e: NSEvent, touching: Int, touched: Date) -> Bool {
+        e.hasPreciseScrollingDeltas && (e.subtype == .touch || touching > 0
+            || (!e.momentumPhase.isEmpty && Date().timeIntervalSince(touched) < 3))
+    }
+
     func scroll(_ e: NSEvent) {
         let momentum = !e.momentumPhase.isEmpty
-        if e.hasPreciseScrollingDeltas, let trackpad,
+        if !macStyle, e.hasPreciseScrollingDeltas, let trackpad,
            trackpad.representsMotion() || (momentum && trackpad.lifted(within: 3)) { return }
-        mouse.scroll(e)
+        let fromPad = Self.trackpadScroll(e, touching: touching, touched: touched)
+        let natural = fromPad ? Config.naturalTrackpad : Config.naturalMouse
+        (macStyle ? mouseMac : mouse).scroll(e, raw: !macStyle, natural: natural)
     }
 
     func touches(_ e: NSEvent, in view: NSView) {
-        trackpad?.update(e.touches(matching: .touching, in: view))
+        let all = e.touches(matching: .touching, in: view)
+        let had = touching > 0
+        touching = all.count
+        if touching > 0 || had { touched = Date() }
+        guard !macStyle else { return }
+        trackpad?.update(all)
     }
 
     func pressure(_ e: NSEvent) {
+        guard !macStyle else { return }
         if log { NSLog("Underlay: pressure stage %d", e.stage) }
         trackpad?.pressure(stage: e.stage)
     }
