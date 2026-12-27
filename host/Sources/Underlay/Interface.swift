@@ -338,6 +338,7 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
             l.model.onStop = { [weak self] in self?.menuStop() }
             l.model.onRestart = { [weak self] in self?.restartGuest() }
             l.model.onPicture = { [weak self] in self?.keepPicture(save: false) }
+            l.model.preferences.onPreviews = { [weak model = l.model] in model?.forgetPreviews() }
             l.model.onReopen = { [weak self] m, arguments in self?.open(machine: m, with: arguments) }
             l.onClose = { [weak self] in self?.libraryClosed() }
             let now = guestState
@@ -388,10 +389,11 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
 
     /// Live library updates stay in memory. Save only when leaving the guest.
     func keepPicture(save: Bool = true) {
-        guard launched, options.bundled, vm?.isRunning == true, let display else { return }
+        guard Config.previews, launched, options.bundled, vm?.isRunning == true, let display else { return }
         let machine = Machines.current
-        display.picture { [weak self] image in
-            guard let image else { return }
+        let session = PreviewSession.current
+        display.picture(if: { session.active && Config.previews }) { [weak self] image in
+            guard let image, session.active, Config.previews else { return }
             // Small: it is shown at a few hundred points.
             let scale = min(1, 1320 / CGFloat(image.width))
             let size = NSSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
@@ -403,9 +405,10 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
             self?.library?.model.previews[machine.id] = small
             guard save else { return }
             Self.previewWriter.async {
+                guard session.active, Config.previews else { return }
                 guard let tiff = small.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
                       let png = rep.representation(using: .png, properties: [:]) else { return }
-                do { try png.write(to: machine.preview, options: .atomic) }
+                do { try session.save(png, to: machine.preview) }
                 catch { NSLog("Underlay: saving preview: %@", error.localizedDescription) }
             }
         }

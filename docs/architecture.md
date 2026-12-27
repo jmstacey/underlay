@@ -591,10 +591,11 @@ Closing a window leaves Underlay in the menu bar. Powering off Linux,
 including with ⌃⌥⌘Q, returns to the library. Quitting Underlay shuts
 down Linux and exits the app.
 
-The library always shows the guest preview when a frame is available.
+By default, the library shows a guest preview when a frame is available.
 Live updates stay in memory. Underlay saves the last view as `preview.png`
 in the machine folder when opening the library from full screen or powering
-off.
+off. Turning previews off in Settings → General stops capture and removes
+saved previews for all machines.
 
 | Setting | Default |
 |---|---|
