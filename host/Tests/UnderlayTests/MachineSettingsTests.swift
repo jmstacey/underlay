@@ -4,7 +4,8 @@ import Testing
 
 @Test func diskCapacityRespectsExistingDisksAndRequestedGrowth() {
     var machine = Machine(id: "disk", name: "Linux")
-    #expect(machine.diskCapacity(existingBytes: 0).size == 128)
+    #expect(machine.diskCapacity(existingBytes: 0).size == 12)
+    #expect(machine.diskCapacity(existingBytes: 0).minimum == 12)
     #expect(machine.diskCapacity(existingBytes: 128 << 30).size == 128)
     machine.diskGiB = 32
     #expect(machine.diskCapacity(existingBytes: 96 << 30).size == 96)
