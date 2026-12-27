@@ -6,15 +6,22 @@ private let id = "1234:abcd@12345678-0000000100001234"
 private let helper = "/Jon's Apps/Underlay.app/Contents/Helpers/underlay-usb"
 private let boot = USBAttachments.Boot(socket: "/tmp/with space/usb-this-boot", pid: 42)
 
-@Test @MainActor func usbMenuIgnoresStaleBootBeforeDiscovery() async {
+@Test @MainActor func usbMenuIgnoresStaleBootBeforeDiscovery() async throws {
     let app = App(options: Options())
     let attachments = USBAttachments()
-    if let choice = USBChoice("\(id) Reader"[...]) {
-        await attachments.copyCommand(choice, in: boot, app: app)
-        #expect(!attachments.busy)
-    }
+    let choice = try #require(USBChoice("\(id) Reader"[...]))
+    await attachments.attach(choice, in: boot, app: app)
+    #expect(!attachments.busy)
     await attachments.detach(in: boot, app: app)
     #expect(!attachments.busy)
+}
+
+@Test func usbMenuElevatesOnlyTheBundledHelperForTheSelectedBootAndDevice() throws {
+    let choice = try #require(USBChoice("\(id)  Reader $(untrusted)"[...]))
+    let command = USBAttachments.attachCommand(choice, uid: 501, helper: helper, boot: boot)
+    #expect(command == "(trap '' HUP; exec /bin/launchctl asuser 501 /usr/bin/env SUDO_UID=501 "
+        + "'/Jon'\\''s Apps/Underlay.app/Contents/Helpers/underlay-usb' attach --socket '/tmp/with space/usb-this-boot' "
+        + "--pid 42 '\(id)') </dev/null >/dev/null 2>&1 &")
 }
 
 @Test func usbMenuMatchesOnlyTheDroppedHelperForThisBoot() {
