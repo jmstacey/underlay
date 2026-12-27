@@ -212,19 +212,36 @@ from the repository alone:
 
 1. On Linux (arm64), `guest/build.sh` builds the kernel, the guest
    packages and both initramfs images in Arch Linux ARM containers. The
-   kernel and header packages are cached until `guest/kernel` changes.
+   kernel and header packages share a cache keyed by the kernel recipe,
+   the build script and the Arch Linux ARM signing key.
 2. On macOS 26, the oldest release the app runs on, the workflow builds
    the libraries, `underlayd` and the app, bundles them with the Linux
    parts and makes `Underlay.dmg`. It then checks that every library in
    the image loads and that nothing in it requires a newer macOS.
 
-Changes to host inputs on `main` run the Mac build and tests without
-starting a Linux build or importing the release certificate. A release
-tag can reuse the resulting caches. Swift executables, native libraries
-and Rust helpers are saved separately as soon as each build succeeds.
-Only exact matches skip compilation. On a partial Rust match Cargo
-rechecks dependencies. Packaging, release signing and image verification
-run on every release.
+Pushes to `main` populate caches that release tags can read. A tag cannot
+reuse another tag's cache. When a release changes the kernel, wait for
+the Linux build on `main` to finish before pushing the tag. A missing or
+evicted cache is safe and triggers a build from source.
+
+- Changes to Linux inputs run the kernel and guest jobs. A kernel cache
+  hit skips the kernel container entirely. Otherwise ccache checks each
+  compilation against the compiler and inputs. Guest packages depend on
+  the resulting kernel and headers, guest sources and Cargo inputs. Cargo
+  can reuse the guest agent's dependency and incremental build directories.
+- `host.yml` builds the Mac host and runs tests when host inputs change.
+  SwiftPM keeps separate build databases for the app and tests, scoped by
+  workspace path, SDK, toolchain, package manifest and embedded plist.
+  On a fresh checkout, only byte-identical inputs at the same path regain
+  their previous timestamps. The native Swift driver supports optimized
+  per-file compilation. Other drivers can rebuild whole modules.
+- The Mac build caches Rust incremental outputs, the installed vendor
+  libraries and separate compiler caches for C/C++, Go and libkrun.
+  Only exact matches can skip a build. On partial matches the build tools
+  check which files need recompiling.
+
+Push builds on `main` do not import the release certificate. Packaging,
+signing and disk image verification run on every release.
 
 To release, set the version in `Cargo.toml`, push, and push a tag:
 

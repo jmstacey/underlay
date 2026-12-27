@@ -98,6 +98,7 @@ build_virglrenderer() {
 build_libkrun() {
     checkout libkrun "$LIBKRUN_URL" "$LIBKRUN_REV" am
     local dir=$SRC/libkrun
+    local target=${UNDERLAY_KRUN_TARGET:-$dir/target}
     # Underlay supplies the kernel and root disk for every boot.
     # Neither the EFI firmware nor libkrun's init blob is needed.
     (
@@ -105,10 +106,10 @@ build_libkrun() {
         export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig
         export LIBRARY_PATH=$PREFIX/lib:$BREW/lib
         export RUSTFLAGS="-C link-arg=-Wl,-headerpad_max_install_names"
-        cargo build -q --release -p libkrun --no-default-features --features blk,net,gpu,input,snd
+        CARGO_TARGET_DIR="$target" cargo build -q --release -p libkrun --no-default-features --features blk,net,gpu,input,snd
     )
     mkdir -p "$PREFIX/lib" "$PREFIX/include"
-    install -m 644 "$dir/target/release/libkrun.dylib" "$PREFIX/lib/libkrun.dylib"
+    install -m 644 "$target/release/libkrun.dylib" "$PREFIX/lib/libkrun.dylib"
     install_name_tool -id "@rpath/libkrun.dylib" "$PREFIX/lib/libkrun.dylib"
     install -m 644 "$dir/include/libkrun.h" "$dir/include/libkrun_display.h" \
         "$dir/include/libkrun_input.h" "$PREFIX/include/"

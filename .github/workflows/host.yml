@@ -30,4 +30,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/mac
-      - run: swift test -c release --package-path host --scratch-path "$RUNNER_TEMP/host-tests"
+        id: mac
+      # Keep test-enabled modules separate from the shipping executables.
+      - uses: actions/cache@v6
+        with:
+          path: target/host-tests
+          key: tests-${{ steps.mac.outputs.swift-key }}-${{ hashFiles('host/Sources/**', 'host/Tests/**') }}
+          restore-keys: tests-${{ steps.mac.outputs.swift-key }}-
+      - name: Run Swift tests
+        run: |
+          python3 .github/actions/mac/swift-inputs.py target/host-tests
+          dist/dev-build.sh test

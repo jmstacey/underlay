@@ -13,24 +13,24 @@ rust() {
     codesign -s - --entitlements dist/underlayd.entitlements -f target/release/underlayd
 }
 
-app() {
-    swift build -c release --package-path host "$@"
+# Swift Build forces whole-module compilation in release mode. Prefer
+# optimized per-file compilation while SwiftPM offers the native driver.
+incremental_swift() {
+    if swift build --help-hidden | grep -q '^[[:space:]]*native[[:space:]]'; then
+        set -- "$@" --build-system native -Xswiftc -no-whole-module-optimization -Xswiftc -incremental
+    fi
+    swift "$@" -c release --package-path host
 }
 
 case ${1:-dev} in
     dev)
         export CARGO_INCREMENTAL=1
         rust
-        # The native driver can compile optimized files individually. Swift
-        # Build currently forces whole-module compilation in release mode.
-        if swift build --help-hidden | grep -q '^[[:space:]]*native[[:space:]]'; then
-            app --build-system native -Xswiftc -no-whole-module-optimization -Xswiftc -incremental
-        else
-            app
-        fi
+        incremental_swift build
         ;;
-    rust) rust ;;
-    swift) app ;;
-    release) rust; app ;;
-    *) echo "usage: $0 [dev|release|rust|swift]" >&2; exit 2 ;;
+    rust) CARGO_INCREMENTAL=1 rust ;;
+    swift) incremental_swift build ;;
+    test) incremental_swift test --scratch-path target/host-tests ;;
+    release) rust; swift build -c release --package-path host ;;
+    *) echo "usage: $0 [dev|release|rust|swift|test]" >&2; exit 2 ;;
 esac
