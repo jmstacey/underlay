@@ -8,6 +8,7 @@ final class AppPreferences: ObservableObject {
     var diagnostics: () -> Diagnostics? = { nil }
     var onLogs: () -> Void = {}
     var onDisplays: () -> Void = {}
+    var onPreviews: () -> Void = {}
 
     @Published var clipToLinux: Bool { didSet { Config.clipboardToLinux = clipToLinux } }
     @Published var clipToMac: Bool { didSet { Config.clipboardToMac = clipToMac } }
@@ -23,6 +24,13 @@ final class AppPreferences: ObservableObject {
     @Published var naturalTrackpad = Config.naturalTrackpad { didSet { Config.naturalTrackpad = naturalTrackpad; onPrefs() } }
     @Published var naturalMouse = Config.naturalMouse { didSet { Config.naturalMouse = naturalMouse; onPrefs() } }
     @Published var startAtLogin: Bool { didSet { if startAtLogin != Config.startAtLogin { Config.startAtLogin = startAtLogin } } }
+    @Published var previews = Config.previews {
+        didSet {
+            guard previews != Config.previews else { return }
+            Config.previews = previews
+            if !previews { onPreviews() }
+        }
+    }
 
     @Published private(set) var access = RequiredAccess.current()
     /// As the app's settings have them, for every machine without its own.
@@ -202,6 +210,10 @@ struct GeneralTab: View {
                                          : "Set up Touch ID on this Mac first.")
                 }.disabled(!touch.available && !touch.enabled)
                 if !model.access.keys { ShortcutAccess() }
+                Toggle(isOn: $model.previews) {
+                    Text("Show screen previews in the library")
+                    Text("Turning this off removes saved previews for all machines.")
+                }
             }
             SettingsGroup("Mouse and trackpad") {
                 Toggle(isOn: $model.macStylePointers) {

@@ -5,6 +5,22 @@ import AppKit
 import SwiftUI
 import Combine
 
+// Invalidate old work even if previews are switched straight back on.
+final class PreviewSession {
+    static var current = PreviewSession()
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var active: Bool { lock.withLock { !cancelled } }
+    func cancel() { lock.withLock { cancelled = true } }
+
+    func save(_ png: Data, to url: URL) throws {
+        try lock.withLock {
+            if !cancelled { try png.write(to: url, options: .atomic) }
+        }
+    }
+}
+
 /// The questions the app asks in an alert.
 enum Ask {
     static func prepare(_ alert: NSAlert) {
@@ -276,6 +292,7 @@ final class LibraryModel: ObservableObject {
         guard !staged else { return }
         refreshAccess()
         Machines.prune(keeping: setup?.machine)
+        if !Config.previews { forgetPreviews() }
         reload()
         if let guest, current == nil {
             // Opened over a running guest: its machine is the current one.
@@ -291,10 +308,26 @@ final class LibraryModel: ObservableObject {
         let all = Machines.all.filter { $0.installed || $0.id == setup?.machine }
         // Not under a drag: the list then is in the order being made.
         if all != machines, dragging == nil { machines = all }
-        for m in all where previews[m.id] == nil {
-            if let image = NSImage(contentsOf: m.preview) { previews[m.id] = image }
+        if Config.previews {
+            for m in all where previews[m.id] == nil {
+                if let image = NSImage(contentsOf: m.preview) { previews[m.id] = image }
+            }
         }
         if let s = selected, !all.contains(where: { $0.id == s }) { select(all.first?.id) }
+    }
+
+    /// Screen previews are off: what was kept in memory and on disk goes.
+    func forgetPreviews() {
+        PreviewSession.current.cancel()
+        PreviewSession.current = PreviewSession()
+        previews = [:]
+        var failure: Error?
+        for m in Machines.all {
+            do { try FileManager.default.removeItem(at: m.preview) }
+            catch CocoaError.fileNoSuchFile { continue }
+            catch { failure = error }
+        }
+        if let failure { Ask.failed("Couldn’t remove all screen previews", failure) }
     }
 
     /// A machine dragged in the list goes to `to`; the others close up.
@@ -1118,6 +1151,7 @@ private struct MachinePage: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(blocked).accessibilityLabel(action).help(action)
+            if !Config.previews { Note("Screen previews are off.") }
             PageHead(distro: machine.distro, name: machine.name, line: machine.summary, badge: badge) {
                 Button { model.start() } label: {
                     Label(action, systemImage: mine && model.run != .suspended ? "arrow.up.right" : "play.fill")
