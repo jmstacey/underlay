@@ -31,10 +31,12 @@ enum Brand {
     /// the bundle, or the two sheets, the upper one solid and the lower
     /// one an outline.
     static func menuBarImage() -> NSImage {
-        if let url = Bundle.main.url(forResource: "logo", withExtension: "svg"), let logo = NSImage(contentsOf: url) {
-            logo.size = NSSize(width: 17 * logo.size.width / max(1, logo.size.height), height: 17)
-            logo.isTemplate = true
-            return logo
+        if let url = Bundle.main.url(forResource: "logo", withExtension: "svg"),
+           let logo = NSImage(contentsOf: url), let pixels = logo.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            // Use a bitmap template rather than asking the menu bar to draw the SVG.
+            let image = NSImage(cgImage: pixels, size: NSSize(width: 17 * logo.size.width / max(1, logo.size.height), height: 17))
+            image.isTemplate = true
+            return image
         }
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             func sheet(_ cy: CGFloat) -> NSBezierPath {
