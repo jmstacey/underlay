@@ -17,6 +17,16 @@ Upstream reviewed: `seg6/underlay` `main` at `8d394bf` (0.4.0). Integration base
 
 The three retired topic tips are recoverable under `archive/upstream-0.4.0/<topic>` in Downloads. Retiring a branch name did not remove its changes from the old `personal` build. No 0.4.0 `personal` rebuild or deployment has happened. Upstream's dev build and isolated library snapshots passed; live VM and USB handoff were not tested.
 
+## Retirement record: upstream v0.4.0
+
+Verified in [`seg6/underlay` v0.4.0](https://github.com/seg6/underlay/tree/v0.4.0), release commit `8d394bfda9acd212436e1e62b4829c01115293db`. The canonical Git commits below record the changes themselves, regardless of the GitHub PR's merge status.
+
+| Archived topic | Canonical upstream commits |
+| --- | --- |
+| `fix/usb-endpoint-stalls` | [`99b953e`](https://github.com/seg6/underlay/commit/99b953edff8a82fd6ebc32ca2454168ed351a9f5): map both IOUSBHost stall codes to `EPIPE`. |
+| `fix/no-access-gate` | [`7182c2e`](https://github.com/seg6/underlay/commit/7182c2ecb80dfc3130fb407b9eb554158f11e42a) and [`d3d3824`](https://github.com/seg6/underlay/commit/d3d3824f49de3ba8907fdcc8e06f55474d55d8c8): allow creation without access grants, remove the retired gate, and test shortcut practice without permissions. [`f52f463`](https://github.com/seg6/underlay/commit/f52f463857c8d2497f2aa241d161cc6934fba826) limits remaining warnings to missing shortcut access. |
+| `feat/cross-display-pointer-placement` | [`ab60dc6` through `c80ac5b`](https://github.com/seg6/underlay/compare/99b953edff8a82fd6ebc32ca2454168ed351a9f5...c80ac5bb6764f625e07e353d091a52bc96209d68): place and reassert the pointer across displays (`ab60dc6`, `8d1f01f`, `a12522d`, `2481652`); complete handoff, scale motion, and carry the cursor protocol (`73440ff`, `298da75`, `05dfab4`); handle windowed input and Hyprland reconnects (`9702cf6`, `c80ac5b`). [`03d27c8`](https://github.com/seg6/underlay/commit/03d27c84b1b5e5f6891fd08f6c6b7e4926b31119) adds guest-side routing and HiDPI checks. |
+
 [24]: https://github.com/seg6/underlay/pull/24
 [25]: https://github.com/seg6/underlay/pull/25
 [26]: https://github.com/seg6/underlay/pull/26
