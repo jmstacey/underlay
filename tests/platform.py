@@ -76,12 +76,10 @@ def exercise(vm, conn, work, args, proxy, lan, baseline):
               "test $(head -c 8 virtio-work) = underlay")
         print("Writable qcow2 and read-only raw disks passed", flush=True)
     names = guest("cat /sys/class/input/input*/name").stdout.splitlines()
-    for name in ("Underlay Pointer", "Underlay Mouse", "Underlay Trackpad"):
+    for name in ("Underlay Trackpad Follows the Mac", "Underlay Mouse", "Underlay Trackpad", "Underlay Mouse Follows the Mac"):
         if names.count(name) != 1:
             raise RuntimeError(f"Expected one {name} device, got {names}")
-    if "Underlay Mouse Follows the Mac" in names:
-        raise RuntimeError("Unexpected second mouse")
-    print("One desktop pointer, raw trackpad and mouse verified", flush=True)
+    print("Desktop pointer and independent raw and Mac-style input devices verified", flush=True)
     actual = guest('. /etc/os-release; echo "$ID"').stdout.strip()
     if actual != args.distro and not (args.distro == "arch" and actual == "archarm"):
         raise RuntimeError(f"Expected {args.distro}, booted {actual}")

@@ -45,6 +45,8 @@ mod prefs;
 #[cfg(target_os = "linux")]
 mod restore_pointer;
 #[cfg(target_os = "linux")]
+mod scroll;
+#[cfg(target_os = "linux")]
 mod sessions;
 #[cfg(target_os = "linux")]
 mod setup;
@@ -89,7 +91,7 @@ fn main() {
             }
         }
         Some("restore-pointer") => restore_pointer::main(),
-        Some("scroll" | "pointer") => return,
+        Some("scroll" | "pointer") => scroll::main(&args[1..]),
         // One session's Plasma panels, after the outputs changed.
         Some("panels") => panels::main(),
         // In place of the sleep systemd-suspend.service would do.

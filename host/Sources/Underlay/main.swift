@@ -132,7 +132,9 @@ final class App: NSObject, NSApplicationDelegate {
             TrackpadInput(size: size) { [weak self] in self?.sendInput(Proto.touchpad, $0) }
         }
         let mouse = MouseInput { [weak self] in self?.sendInput(Proto.mouse, $0) }
-        let capture = PointerCapture(trackpad: trackpad, mouse: mouse)
+        let mouseMac = MouseInput { [weak self] in self?.sendInput(Proto.mouseMac, $0) }
+        let capture = PointerCapture(trackpad: trackpad, mouse: mouse, mouseMac: mouseMac)
+        capture.macStyle = Config.macStylePointers
         capture.motionScale = { [weak self] in self?.pointerMotionScale() ?? CGSize(width: 1, height: 1) }
         return capture
     }()
