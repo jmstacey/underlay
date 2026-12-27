@@ -1,4 +1,4 @@
-// The menu uses the same foreground helper as Sharing.
+// The menu starts Sharing’s USB helper after macOS administrator approval.
 import AppKit
 import Foundation
 
@@ -59,29 +59,74 @@ final class USBAttachments {
         return (id, pid)
     }
 
-    @MainActor func copyCommand(_ device: USBChoice, in boot: Boot, app: App) async {
+    @MainActor func attach(_ device: USBChoice, in boot: Boot, app: App) async {
         guard !busy, Boot.current == boot, !app.stopping, !app.restarting else { return }
         busy = true
         defer { busy = false }
         let ask = NSAlert()
-        ask.messageText = "Share \(device.name) with Linux?"
-        ask.informativeText = "Unmount any Mac volumes first. Review and run the command in Terminal to give Linux exclusive access. Linux can write to this device."
-        ask.addButton(withTitle: "Copy Attach Command")
+        ask.messageText = "Give \(device.name) to Linux?"
+        ask.informativeText = "Linux gets exclusive access and can write to this device. Unmount any Mac volumes first, and don’t share a keyboard or mouse you need to control the Mac. macOS will ask for administrator approval."
+        ask.addButton(withTitle: "Give to Linux")
         ask.addButton(withTitle: "Cancel")
-        guard Ask.run(ask) == .alertFirstButtonReturn else { return }
-        let clipboard = NSPasteboard.general
-        let version = clipboard.changeCount
+        guard Ask.run(ask) == .alertFirstButtonReturn, Boot.current == boot,
+              !app.stopping, !app.restarting else { return }
         let choices = try? await Task.detached { try USBChoice.scan() }.value
-        guard Boot.current == boot, !app.stopping, !app.restarting else { return }
+        guard Boot.current == boot, app.guestState.run == .running, !app.restarting else { return }
         guard let choices, let current = device.current(in: choices) else {
             return report("The device is unavailable. Reopen USB Devices and select it again.")
         }
-        guard version == clipboard.changeCount else {
-            return report("The clipboard changed. Copy the command again.")
+        let command = Self.attachCommand(current, uid: getuid(), helper: Bundled.usbHelper.path, boot: boot)
+        app.beginDialog()
+        let result = await Task.detached { Self.authorize(command) }.value
+        app.endDialog()
+        guard Boot.current == boot, !app.stopping, !app.restarting else { return }
+        switch result {
+        case .cancelled: return
+        case .failed(let message): report(message)
+        case .authorized:
+            let deadline = DispatchTime.now() + .seconds(20)
+            repeat {
+                let devices = await Self.attached(in: boot)
+                guard Boot.current == boot, !app.stopping, !app.restarting, devices[device.id] == nil else { return }
+                if DispatchTime.now() >= deadline { break }
+                try? await Task.sleep(for: .milliseconds(500))
+            } while !Task.isCancelled
+            if !Task.isCancelled {
+                report("Couldn’t confirm that Linux took \(device.name). Check that it’s still plugged in and its Mac volumes are unmounted, then try again.")
+            }
         }
-        let command = current.command(helper: Bundled.usbHelper, socket: URL(fileURLWithPath: boot.socket), pid: boot.pid)
-        clipboard.clearContents()
-        if !clipboard.setString(command, forType: .string) { report("Couldn’t copy the attach command.") }
+    }
+
+    static func attachCommand(_ device: USBChoice, uid: uid_t, helper: String, boot: Boot) -> String {
+        func quote(_ word: String) -> String {
+            "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        // launchctl enters the login session without changing UID; the helper
+        // checks the socket peer and registry ID, then drops to SUDO_UID after capture.
+        return "(trap '' HUP; exec /bin/launchctl asuser \(uid) /usr/bin/env SUDO_UID=\(uid) "
+            + "\(quote(helper)) attach --socket \(quote(boot.socket)) --pid \(boot.pid) \(quote(device.id))) "
+            + "</dev/null >/dev/null 2>&1 &"
+    }
+
+    private enum Authorization { case authorized, cancelled, failed(String) }
+
+    private static func authorize(_ command: String) -> Authorization {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        // The command is data, not AppleScript source. USB product names never enter it.
+        task.arguments = ["-e", "on run argv",
+                          "-e", "do shell script (item 1 of argv) with administrator privileges with prompt \"Underlay wants to give a USB device to Linux.\"",
+                          "-e", "end run", "--", command]
+        let out = Pipe()
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = out
+        do { try task.run() } catch { return .failed(error.localizedDescription) }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        if task.terminationStatus == 0 { return .authorized }
+        let message = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if message.hasSuffix("(-128)") { return .cancelled }
+        return .failed(message.isEmpty ? "Couldn’t authorize USB handoff." : message)
     }
 
     @MainActor func detach(_ id: String? = nil, in boot: Boot, app: App) async {
