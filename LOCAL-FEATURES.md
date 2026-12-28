@@ -1,6 +1,6 @@
 # Local features on `personal`
 
-Upstream reviewed: `seg6/underlay` `main` at `fa7a41fa4f3c38744b70f7745dfd812e1f4ee843` ([v0.4.1](https://github.com/seg6/underlay/tree/v0.4.1)). The previous `personal` tip is preserved as `archive/personal-before-upstream-0.4.1`. Update this ledger when adopting a new upstream revision. A merged PR is evidence, not a decision: check the behavior at the upstream revision being adopted.
+Upstream reviewed: `seg6/underlay` `main` at `90ab706a1745c965b14ae6d34f76484a02ab0418` (v0.4.3) with `feat/libkrun-2` (libkrun 2 port) merged into `personal`. The active local features below are retained on the new base; the earlier v0.4.1 ledger entries remain for their provenance. `dist/dev-build.sh` paths and the local test build use the current upstream layout.
 
 | Local topic / PR | Behavior in upstream 0.4.1 | Decision | In rebuilt `personal` |
 | --- | --- | --- | --- |
