@@ -294,15 +294,18 @@ disable-while-typing.
 
 Other pointing devices appear as a relative mouse named "Underlay Mouse".
 Underlay uses unaccelerated motion when available, scales it to the
-guest output, and leaves acceleration and scroll direction to Linux.
-The shared absolute device, "Underlay Pointer", positions the cursor at
-desktop switches and follows the Mac pointer inside a window.
+guest output, and leaves acceleration to Linux. In **Behave like the Mac** mode,
+AppKit’s accelerated motion goes to "Underlay Mouse Follows the Mac", which
+uses a flat guest profile to avoid accelerating it twice. The shared absolute
+device, "Underlay Trackpad Follows the Mac", positions the cursor at desktop
+switches and follows the Mac pointer inside a window.
 
 On return to Linux, the overlay initially draws the cursor at the Mac
 hotspot until the compositor reports a move. Motion queued before the
 handoff sample is already included in that position and is ignored.
-Windowed and fallback precise scroll events accumulate one wheel notch per 36 points. Discrete
-mouse wheels keep their original step count.
+Windowed and raw-input fallback precise scroll events accumulate one wheel
+notch per 36 points; Mac-style precise scrolling uses one notch per 12 points.
+Discrete mouse wheels keep their original step count.
 
 The Mac's own cursor is hidden and detached from the mouse while the app
 is in front. When the app loses focus, macOS regains the pointer at the
@@ -534,6 +537,12 @@ A user needs an existing session to unlock with Touch ID. Initial login
 still requires the Linux password. Some lockers request authentication
 as soon as they lock. Underlay waits for a key press or click in Linux
 before showing the fingerprint prompt.
+
+### Scrolling direction
+
+The Mac sends separate trackpad and mouse scroll directions to the guest
+agent. The agent also restores saved GNOME acceleration settings when
+Mac-style input is turned off, if the user has left the override in place.
 
 ## Disk encryption
 
