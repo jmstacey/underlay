@@ -1,10 +1,10 @@
 //! Input devices the guest sees as virtio-input, fed by the app over the
 //! control socket with evdev events already translated from macOS.
 
-use crate::krun::{VtableHeader, krun_vtable_handle_new, vm::Builder};
+use crate::krun::{BytesMut, ErrorOut, Handle, VtableHeader, krun_vtable_handle_new, vm::Builder};
 use anyhow::Result;
 use std::collections::VecDeque;
-use std::ffi::{CStr, c_int, c_void};
+use std::ffi::{CString, c_int};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::Mutex;
 use underlay_proto::{ABS_MAX, Device, Event, TOUCH_SLOTS};
@@ -77,20 +77,18 @@ impl InputDevice {
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
             return Err(std::io::Error::last_os_error().into());
         }
+        for fd in fds {
+            // SAFETY: plain fcntl on descriptors we just created.
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+        }
         // SAFETY: pipe() gave us these two descriptors to own.
         let (ready_rx, ready_tx) = unsafe {
             use std::os::fd::FromRawFd;
             (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
         };
-        for fd in [&ready_rx, &ready_tx] {
-            // SAFETY: plain fcntl on descriptors we just created.
-            let fd = fd.as_raw_fd();
-            if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1
-                || unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1
-            {
-                return Err(std::io::Error::last_os_error().into());
-            }
-        }
         Ok(InputDevice {
             device,
             size,
@@ -102,36 +100,30 @@ impl InputDevice {
 
     /// Queues a batch of events for the guest and wakes libkrun.
     pub fn push(&self, events: &[Event]) {
-        if events.is_empty() {
-            return;
+        {
+            let mut q = self.queue.lock().unwrap();
+            if q.len() + events.len() > QUEUE_MAX {
+                log::warn!(
+                    "{:?}: guest is not reading input; dropping {} events",
+                    self.device,
+                    events.len()
+                );
+                return;
+            }
+            q.extend(events.iter().copied());
         }
-        let mut q = self.queue.lock().unwrap();
-        if events.len() > QUEUE_MAX - q.len() {
-            log::warn!(
-                "{:?}: guest is not reading input; dropping {} events",
-                self.device,
-                events.len()
-            );
-            return;
-        }
-        let wake = q.is_empty();
-        q.extend(events.iter().copied());
-        if wake {
-            // SAFETY: a one-byte write to our own nonblocking pipe; old wakeups
-            // were drained while holding the same queue lock.
-            while unsafe { libc::write(self.ready_tx.as_raw_fd(), [1u8].as_ptr().cast(), 1) } == -1
-                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-            {}
-        }
+        // SAFETY: a one-byte write to our own non-blocking pipe. A full pipe
+        // already means "ready", so EAGAIN is fine.
+        unsafe { libc::write(self.ready_tx.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
     }
 
-    fn name(&self) -> &'static CStr {
+    fn name(&self) -> CString {
         match self.device {
-            Device::Keyboard => c"Underlay Keyboard",
-            Device::Pointer(_) => c"Underlay Trackpad Follows the Mac",
-            Device::Touchpad => c"Underlay Trackpad",
-            Device::Mouse => c"Underlay Mouse",
-            Device::MouseMac => c"Underlay Mouse Follows the Mac",
+            Device::Keyboard => c"Underlay Keyboard".to_owned(),
+            Device::Pointer(_) => c"Underlay Trackpad Follows the Mac".to_owned(),
+            Device::Touchpad => c"Underlay Trackpad".to_owned(),
+            Device::Mouse => c"Underlay Mouse".to_owned(),
+            Device::MouseMac => c"Underlay Mouse Follows the Mac".to_owned(),
         }
     }
 
@@ -170,9 +162,7 @@ impl InputDevice {
     fn properties(&self, bits: &mut [u8]) {
         if self.device == Device::Touchpad {
             for p in [INPUT_PROP_POINTER, INPUT_PROP_BUTTONPAD] {
-                if let Some(b) = bits.get_mut(p as usize / 8) {
-                    *b |= 1 << (p % 8);
-                }
+                bits[p as usize / 8] |= 1 << (p % 8);
             }
         }
     }
@@ -264,28 +254,9 @@ fn devices(touchpad: Option<(i32, i32)>) -> Result<Vec<InputDevice>> {
 }
 
 // Input callback types from libkrun 2's libkrun.h.
-type Handle = *mut c_void;
-type ErrorOut = *mut Handle;
 const BACKEND_TAG: u32 = 16777246;
 const EVENT_SOURCE_TAG: u32 = 16777247;
 const INVALID_PARAM: u64 = (16777245_u64 << 32) | 3; // KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM
-
-#[repr(C)]
-struct BytesMut {
-    data: *mut u8,
-    len: usize,
-}
-
-impl BytesMut {
-    // SAFETY: the owning callback must not let the slice outlive its call.
-    unsafe fn as_slice(&mut self) -> &mut [u8] {
-        if self.len == 0 {
-            return &mut [];
-        }
-        // SAFETY: libkrun provides initialized writable storage.
-        unsafe { std::slice::from_raw_parts_mut(self.data, self.len) }
-    }
-}
 
 #[repr(C)]
 struct InputEvent {
@@ -330,6 +301,9 @@ struct EventSourceVtable {
     next_event: unsafe extern "C" fn(Handle, *mut bool, *mut InputEvent, ErrorOut) -> u64,
 }
 
+const _: () = assert!(std::mem::size_of::<BackendVtable>() == 9 * std::mem::size_of::<usize>());
+const _: () = assert!(std::mem::size_of::<EventSourceVtable>() == 4 * std::mem::size_of::<usize>());
+
 static BACKEND: BackendVtable = BackendVtable {
     header: VtableHeader::new(7, drop_callback),
     device_name,
@@ -362,7 +336,8 @@ unsafe fn dev<'a>(instance: Handle) -> &'a InputDevice {
 unsafe extern "C" fn device_name(instance: Handle, mut buf: BytesMut, out: *mut u8, _: ErrorOut) -> u64 {
     // SAFETY: libkrun vouches for the buffer and output pointer.
     let dst = unsafe { buf.as_slice() };
-    let name = unsafe { dev(instance) }.name().to_bytes();
+    let name = unsafe { dev(instance) }.name();
+    let name = name.as_bytes();
     let len = name.len().min(dst.len());
     dst[..len].copy_from_slice(&name[..len]);
     unsafe { *out = len as u8 };

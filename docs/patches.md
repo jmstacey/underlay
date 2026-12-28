@@ -43,7 +43,8 @@ VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL | VIRGLRENDERER_RENDER_SERVER |
 VIRGLRENDERER_THREAD_SYNC | VIRGLRENDERER_USE_ASYNC_FENCE_CB
 ```
 
-`THREAD_SYNC` is required. Without it, upstream creates neither a fence eventfd nor a sync thread, and the guest waits on fences indefinitely.
+`THREAD_SYNC` is required. Without it, upstream creates neither a fence
+eventfd nor a sync thread, and the guest waits on fences indefinitely.
 
 ## virglrenderer
 

@@ -598,20 +598,38 @@ impl Display {
             return Err(krun::DISPLAY_ERR_OUT_OF_BUFFERS);
         };
         let height = s.height;
-        s.writing = Some(index);
-        let slot = &mut s.ring[index];
         let row = s.width as usize * 4;
-        if slot.surface.bytes_per_row() != row {
-            let scratch = s
-                .scratch
-                .get_or_insert_with(|| vec![0; row * height as usize].into_boxed_slice());
-            let len = scratch.len();
-            return Ok((scratch.as_mut_ptr(), len));
+        if s.ring[index].surface.bytes_per_row() != row {
+            let len = row
+                .checked_mul(height as usize)
+                .ok_or(krun::DISPLAY_ERR_INVALID_PARAM)?;
+            if s.scratch.is_none() {
+                let mut scratch = Vec::new();
+                scratch
+                    .try_reserve_exact(len)
+                    .map_err(|_| krun::DISPLAY_ERR_OUT_OF_BUFFERS)?;
+                scratch.resize(len, 0);
+                s.scratch = Some(scratch.into_boxed_slice());
+            }
+            let (ptr, len) = {
+                let scratch = s.scratch.as_mut().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
+                (scratch.as_mut_ptr(), scratch.len())
+            };
+            s.writing = Some(index);
+            return Ok((ptr, len));
         }
-        let surface = &slot.surface;
-        // SAFETY: locking a surface we own; no seed wanted.
-        unsafe { surface.lock(IOSurfaceLockOptions::empty(), std::ptr::null_mut()) };
-        Ok((surface.base_address().as_ptr().cast(), surface.bytes_per_row() * height as usize))
+        let (ptr, len) = {
+            let surface = &s.ring[index].surface;
+            let len = surface
+                .bytes_per_row()
+                .checked_mul(height as usize)
+                .ok_or(krun::DISPLAY_ERR_INVALID_PARAM)?;
+            // SAFETY: locking a surface we own; no seed wanted.
+            unsafe { surface.lock(IOSurfaceLockOptions::empty(), std::ptr::null_mut()) };
+            (surface.base_address().as_ptr().cast(), len)
+        };
+        s.writing = Some(index);
+        Ok((ptr, len))
     }
 
     fn release_frame(&mut self, id: u32) {

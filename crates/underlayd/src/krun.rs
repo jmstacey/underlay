@@ -3,8 +3,60 @@
 #![allow(non_camel_case_types)]
 
 use std::ffi::c_void;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 pub mod vm;
+
+pub type Handle = *mut c_void;
+pub type ErrorOut = *mut Handle;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Bytes {
+    pub(crate) data: *const u8,
+    pub(crate) len: usize,
+}
+
+impl Bytes {
+    pub fn new(bytes: &[u8]) -> Self {
+        Self {
+            data: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+
+    pub fn string(s: &str) -> Self {
+        Self::new(s.as_bytes())
+    }
+
+    pub fn path(path: &Path) -> Self {
+        Self::new(path.as_os_str().as_bytes())
+    }
+
+    pub const ABSENT: Self = Self {
+        data: std::ptr::null(),
+        len: 0,
+    };
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct BytesMut {
+    pub(crate) data: *mut u8,
+    pub(crate) len: usize,
+}
+
+impl BytesMut {
+    // SAFETY: the owning callback must not let the slice outlive its call.
+    pub unsafe fn as_slice(&mut self) -> &mut [u8] {
+        if self.len == 0 || self.data.is_null() {
+            return &mut [];
+        }
+        // SAFETY: libkrun provides initialized writable storage.
+        unsafe { std::slice::from_raw_parts_mut(self.data, self.len) }
+    }
+}
 
 pub const KRUN_DISK_FORMAT_RAW: u32 = 0;
 pub const KRUN_DISK_FORMAT_QCOW2: u32 = 1;
@@ -79,6 +131,8 @@ impl VtableHeader {
         }
     }
 }
+
+const _: () = assert!(std::mem::size_of::<VtableHeader>() == 2 * std::mem::size_of::<usize>());
 
 unsafe extern "C" {
     pub fn krun_vtable_handle_new(tag: u32, vtable: *const c_void, data: *const c_void) -> *mut c_void;

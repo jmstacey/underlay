@@ -1,9 +1,12 @@
 //! libkrun 2 adapter for the existing Underlay Metal display.
 
 use super::{Display, Displays, Presents, Sink};
-use crate::krun::{self, VtableHeader, krun_display_blob, krun_rect, krun_vtable_handle_new, vm::Builder};
+use crate::krun::{
+    self, Bytes, BytesMut, ErrorOut, Handle, VtableHeader, krun_display_blob, krun_rect, krun_vtable_handle_new,
+    vm::Builder,
+};
 use std::collections::HashMap;
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 
@@ -11,23 +14,6 @@ const BACKEND_TAG: u32 = 16777254;
 const CONTEXT_TAG: u32 = 16777255;
 const ERROR_TAG: u64 = 16777253 << 32;
 const MAX_SCANOUTS: usize = underlay_proto::MAX_SCANOUTS as usize;
-
-type Handle = *mut c_void;
-type ErrorOut = *mut Handle;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct FrameBuffer {
-    data: *mut u8,
-    len: usize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Bytes {
-    data: *const u8,
-    len: usize,
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -61,7 +47,7 @@ struct ContextVtable {
     configure: unsafe extern "C" fn(Handle, u32, u32, u32, u32, ErrorOut) -> u64,
     disable: unsafe extern "C" fn(Handle, u32, ErrorOut) -> u64,
     alloc_frame: unsafe extern "C" fn(Handle, u32, *mut u32, ErrorOut) -> u64,
-    frame_buffer: unsafe extern "C" fn(Handle, u32, *mut FrameBuffer, ErrorOut) -> u64,
+    frame_buffer: unsafe extern "C" fn(Handle, u32, *mut BytesMut, ErrorOut) -> u64,
     present_frame: unsafe extern "C" fn(Handle, u32, u32, *const krun_rect, ErrorOut) -> u64,
     release_frame: unsafe extern "C" fn(Handle, u32),
     import_dmabuf: unsafe extern "C" fn(Handle, *const c_int, DmabufInfo, *mut u32, ErrorOut) -> u64,
@@ -74,6 +60,9 @@ struct ContextVtable {
     presented_fd: unsafe extern "C" fn(Handle) -> i32,
     take_presented: unsafe extern "C" fn(Handle, *mut u32, ErrorOut) -> u64,
 }
+
+const _: () = assert!(std::mem::size_of::<BackendVtable>() == 5 * std::mem::size_of::<usize>());
+const _: () = assert!(std::mem::size_of::<ContextVtable>() == 18 * std::mem::size_of::<usize>());
 
 static BACKEND: BackendVtable = BackendVtable {
     header: VtableHeader::new(3, drop_backend),
@@ -124,7 +113,7 @@ struct Context {
     next_dmabuf: u32,
     attachments: [Option<u32>; MAX_SCANOUTS],
     // The basic framebuffer path has at most one outstanding frame per scanout.
-    buffers: [Option<FrameBuffer>; MAX_SCANOUTS],
+    buffers: [Option<BytesMut>; MAX_SCANOUTS],
 }
 
 impl Context {
@@ -252,6 +241,9 @@ unsafe extern "C" fn display_info(data: Handle, id: u32, writer: Handle, _: Erro
 }
 
 unsafe extern "C" fn configure(data: Handle, id: u32, w: u32, h: u32, format: u32, _: ErrorOut) -> u64 {
+    if id as usize >= MAX_SCANOUTS {
+        return status(Err(krun::DISPLAY_ERR_INVALID_SCANOUT_ID));
+    }
     let c = unsafe { context(data) };
     c.discard(id);
     objc2::rc::autoreleasepool(|_| {
@@ -281,13 +273,13 @@ unsafe extern "C" fn alloc_frame(data: Handle, id: u32, out: *mut u32, _: ErrorO
         return status(Err(krun::DISPLAY_ERR_OUT_OF_BUFFERS));
     }
     status(c.display.alloc_frame(id).map(|(data, len)| {
-        *slot = Some(FrameBuffer { data, len });
+        *slot = Some(BytesMut { data, len });
         // SAFETY: libkrun provides the frame identifier output.
         unsafe { *out = id };
     }))
 }
 
-unsafe extern "C" fn frame_buffer(data: Handle, frame: u32, out: *mut FrameBuffer, _: ErrorOut) -> u64 {
+unsafe extern "C" fn frame_buffer(data: Handle, frame: u32, out: *mut BytesMut, _: ErrorOut) -> u64 {
     let c = unsafe { context(data) };
     let Some(Some(buf)) = c.buffers.get(frame as usize) else {
         return status(Err(krun::DISPLAY_ERR_INVALID_PARAM));
@@ -521,6 +513,9 @@ unsafe extern "C" fn set_cursor(
 }
 
 unsafe extern "C" fn move_cursor(data: Handle, scanout: u32, x: u32, y: u32, _: ErrorOut) -> u64 {
+    if scanout as usize >= MAX_SCANOUTS {
+        return status(Err(krun::DISPLAY_ERR_INVALID_SCANOUT_ID));
+    }
     unsafe { context(data) }.display.move_cursor(scanout, x, y);
     0
 }
@@ -533,10 +528,7 @@ fn cursor_callbacks_validate_pixels_and_hide() {
     let data = (&raw mut c).cast();
     let err = std::ptr::null_mut();
     let pixels = [0x11223344u32; 16];
-    let bytes = Bytes {
-        data: pixels.as_ptr().cast(),
-        len: 64,
-    };
+    let bytes = Bytes::new(unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), 64) });
     // SAFETY: call with the live context and a configured scanout.
     unsafe {
         assert_eq!(configure(data, 0, 64, 64, krun::DISPLAY_FORMAT_B8G8R8X8_UNORM, err), 0);
@@ -583,15 +575,16 @@ fn cursor_callbacks_validate_pixels_and_hide() {
                 0,
                 0,
                 0,
-                Bytes {
-                    data: std::ptr::null(),
-                    len: 0,
-                },
+                Bytes::ABSENT,
                 err,
             ),
             0
         );
         assert_eq!(move_cursor(data, 0, 10, 20, err), 0);
+        assert_eq!(
+            move_cursor(data, MAX_SCANOUTS as u32, 10, 20, err),
+            ERROR_TAG | 3
+        );
     }
 }
 
@@ -666,7 +659,7 @@ fn basic_frame_ids_can_be_abandoned_and_reused() {
         let data = (&raw mut context).cast();
         let err = std::ptr::null_mut();
         let mut id = u32::MAX;
-        let mut buf = FrameBuffer {
+        let mut buf = BytesMut {
             data: std::ptr::null_mut(),
             len: 0,
         };

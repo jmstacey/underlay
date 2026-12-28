@@ -87,8 +87,8 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 pub fn attach(vm: &mut Builder, socket: &Path, disk: &Path) -> Result<()> {
     let (endpoint, stream) = Endpoint::open(socket).with_context(|| format!("connecting to {}", socket.display()))?;
     let (device, peer) = UnixDatagram::pair()?;
-    set_datagram_buffers(&device).context("configuring guest network socket buffers")?;
-    set_datagram_buffers(&peer).context("configuring bridge network socket buffers")?;
+    set_receive_buffer(&device).context("configuring guest network receive buffer")?;
+    set_receive_buffer(&peer).context("configuring bridge network receive buffer")?;
     // Locally administered unicast address. Distinct from gvproxy's fixed MAC.
     let mut hash = DefaultHasher::new();
     disk.hash(&mut hash);
@@ -99,7 +99,7 @@ pub fn attach(vm: &mut Builder, socket: &Path, disk: &Path) -> Result<()> {
     Ok(())
 }
 
-fn set_datagram_buffers(socket: &UnixDatagram) -> io::Result<()> {
+fn set_receive_buffer(socket: &UnixDatagram) -> io::Result<()> {
     // On macOS the send buffer also caps the largest datagram, so both
     // directions must be sized for a full Ethernet frame.
     for option in [libc::SO_RCVBUF, libc::SO_SNDBUF] {
@@ -272,7 +272,7 @@ mod tests {
     fn congestion_keeps_bridge_connected_and_recovers() {
         static READY: AtomicBool = AtomicBool::new(true);
         let (device, rx) = UnixDatagram::pair().unwrap();
-        set_datagram_buffers(&device).unwrap();
+        set_receive_buffer(&device).unwrap();
         rx.set_nonblocking(true).unwrap();
         let frame = [42; 1514];
         let mut queued = 0;

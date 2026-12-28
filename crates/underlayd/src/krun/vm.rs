@@ -9,6 +9,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{NonNull, null_mut};
 
+use super::Bytes;
+
 const KERNEL_FORMAT_RAW: u32 = 1;
 const FREE_PAGE_REPORTING_REPLACE: u32 = 1;
 const PERMISSION_SIMPLIFIED_FIXED_OWNER: u32 = 2;
@@ -20,35 +22,6 @@ const COMPAT_NET_FEATURES: u32 =
 
 type Ptr = *mut c_void;
 type Destroy = unsafe extern "C" fn(Ptr);
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Bytes {
-    data: *const u8,
-    len: usize,
-}
-
-impl Bytes {
-    fn new(bytes: &[u8]) -> Self {
-        Self {
-            data: bytes.as_ptr(),
-            len: bytes.len(),
-        }
-    }
-
-    fn string(s: &str) -> Self {
-        Self::new(s.as_bytes())
-    }
-
-    fn path(path: &Path) -> Self {
-        Self::new(path.as_os_str().as_bytes())
-    }
-
-    const ABSENT: Self = Self {
-        data: std::ptr::null(),
-        len: 0,
-    };
-}
 
 #[repr(C)]
 struct TermSize {
@@ -190,7 +163,7 @@ struct BorrowedVtable {
 }
 
 unsafe extern "C" fn push_error(data: Ptr, bytes: Bytes) -> bool {
-    if bytes.len != 0 {
+    if bytes.len != 0 && !bytes.data.is_null() {
         // SAFETY: libkrun supplies these bytes for this call; data is our borrowed Vec.
         unsafe { &mut *data.cast::<Vec<u8>>() }
             .extend_from_slice(unsafe { std::slice::from_raw_parts(bytes.data, bytes.len) });

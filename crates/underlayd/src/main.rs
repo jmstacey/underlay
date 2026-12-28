@@ -421,6 +421,11 @@ fn main() -> Result<()> {
     }
     vm.vsock(vsock);
 
+    // A Mac folder's files belong to the Mac's user, whose ids mean nothing
+    // in the guest. There they all have one owner, the guest's first
+    // account unless told otherwise: with one owner, not whoever asks, the
+    // guest can cache what it learns of a file, which is most of what
+    // makes a shared folder quick.
     if live {
         anyhow::ensure!(
             !shares.iter().any(|s| s.tag.starts_with("underlay-slot-")),
@@ -431,6 +436,8 @@ fn main() -> Result<()> {
         }
     }
     for shares::Share { tag, path, read_only } in shares {
+        // The simplified semantics: the guest's users can write where the
+        // Mac's can, and nothing is recorded in extended attributes.
         vm.share(tag, path, read_only, args.share_owner)?;
     }
 
@@ -442,6 +449,7 @@ fn main() -> Result<()> {
     }
 
     log::info!("starting the guest: {} vCPUs, {} MiB", args.cpus, args.memory);
+    // Returns only on failure; a guest power-off exits the process.
     vm.run()
 }
 
