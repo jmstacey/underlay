@@ -79,7 +79,7 @@ with open(info, "rb") as f:
     metadata = plistlib.load(f)
 builds = {}
 for label, name in (("KosmicKrisp", "libvulkan_kosmickrisp.dylib"),
-                    ("libkrun", "libkrun.dylib"), ("virglrenderer", "libvirglrenderer.1.dylib")):
+                    ("libkrun", "libkrun.2.dylib"), ("virglrenderer", "libvirglrenderer.1.dylib")):
     with open(os.path.join(vendor, name), "rb") as f:
         builds[label] = hashlib.sha256(f.read()).hexdigest()[:16]
 metadata["UnderlayGraphicsBuilds"] = builds
@@ -99,7 +99,7 @@ def resolve(d, origin):
         return os.path.join(os.path.dirname(origin), d[len("@loader_path/"):])
     return d
 queue = [os.path.join(vendor, n) for n in
-         ("libkrun.dylib", "libvirglrenderer.1.dylib", "libvulkan_kosmickrisp.dylib")]
+         ("libkrun.2.dylib", "libvirglrenderer.1.dylib", "libvulkan_kosmickrisp.dylib")]
 done = {}
 while queue:
     src = os.path.realpath(queue.pop())

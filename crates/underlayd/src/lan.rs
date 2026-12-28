@@ -1,12 +1,12 @@
 //! Optional socket_vmnet connection. The external service chooses the
 //! physical interface. Keep stream framing off the virtio worker and
 //! leave checksum and segmentation to Linux for a plain Ethernet link.
-use crate::krun;
+use crate::krun::vm::Builder;
 use anyhow::{Context, Result};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::{AsRawFd, IntoRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Path, PathBuf};
@@ -84,7 +84,7 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     Ok(uid)
 }
 
-pub fn attach(ctx: u32, socket: &Path, disk: &Path) -> Result<()> {
+pub fn attach(vm: &mut Builder, socket: &Path, disk: &Path) -> Result<()> {
     let (endpoint, stream) = Endpoint::open(socket).with_context(|| format!("connecting to {}", socket.display()))?;
     let (device, peer) = UnixDatagram::pair()?;
     set_receive_buffer(&device).context("configuring guest network receive buffer")?;
@@ -94,10 +94,7 @@ pub fn attach(ctx: u32, socket: &Path, disk: &Path) -> Result<()> {
     disk.hash(&mut hash);
     let mut mac = [0x02; 6];
     mac[1..].copy_from_slice(&hash.finish().to_be_bytes()[3..]);
-    // SAFETY: libkrun takes ownership of the device fd and copies the MAC.
-    let rc =
-        unsafe { krun::krun_add_net_unixgram(ctx, std::ptr::null(), device.into_raw_fd(), mac.as_mut_ptr(), 0, 0) };
-    krun::check("krun_add_net_unixgram", rc)?;
+    vm.bridge(device.into(), mac)?;
     *WAITING.lock().unwrap() = Some(Bridge { peer, stream, endpoint });
     Ok(())
 }

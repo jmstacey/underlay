@@ -1,0 +1,67 @@
+From ba90ed725504554deafa71fdcc48e9fa4c40525d Mon Sep 17 00:00:00 2001
+From: Underlay <underlay@localhost>
+Date: Sun, 27 Dec 2026 14:32:21 -0700
+Subject: [PATCH] macos: honor the requested event wait timeout
+
+Port the kqueue half of Underlay 0023 by seg6. Use the requested duration for finite waits and a null timespec for indefinite waits. Active sound route recovery must not inherit the hard-coded three-second delay.
+---
+ src/utils/src/macos/epoll.rs | 29 ++++++++++++++++++-----------
+ 1 file changed, 18 insertions(+), 11 deletions(-)
+
+diff --git a/src/utils/src/macos/epoll.rs b/src/utils/src/macos/epoll.rs
+index 70afcd1..fe91447 100644
+--- a/src/utils/src/macos/epoll.rs
++++ b/src/utils/src/macos/epoll.rs
+@@ -287,16 +287,13 @@ impl Epoll {
+     ) -> io::Result<usize> {
+         let max_events = events.len().min(max_events).min(i32::MAX as usize);
+ 
+-        let _tout = if timeout >= 0 {
+-            Some(Duration::from_millis(timeout as u64))
+-        } else {
+-            None
+-        };
+-
+-        let ts = libc::timespec {
+-            tv_sec: 3,
+-            tv_nsec: 0,
+-        };
++        let timeout = (timeout >= 0).then(|| {
++            let duration = Duration::from_millis(timeout as u64);
++            libc::timespec {
++                tv_sec: duration.as_secs() as _,
++                tv_nsec: duration.subsec_nanos() as _,
++            }
++        });
+ 
+         self.kevs.clear();
+         self.kevs.reserve_exact(max_events);
+@@ -309,7 +306,7 @@ impl Epoll {
+                 0,
+                 spare.as_mut_ptr().cast::<libc::kevent>(),
+                 max_events as i32,
+-                &ts as *const libc::timespec,
++                timeout.as_ref().map_or(ptr::null(), |ts| ts as *const _),
+             )
+         };
+ 
+@@ -400,6 +397,16 @@ mod tests {
+         assert_eq!(format!("{:?}", events), "{ events: 1, data: 42 }")
+     }
+ 
++    #[test]
++    fn empty_wait_honors_timeout() {
++        let mut epoll = Epoll::new().unwrap();
++        let mut events = [EpollEvent::default(); 1];
++        let start = std::time::Instant::now();
++        assert_eq!(epoll.wait(1, 20, &mut events).unwrap(), 0);
++        assert!(start.elapsed() >= Duration::from_millis(10));
++        assert!(start.elapsed() < Duration::from_secs(2));
++    }
++
+     #[test]
+     fn test_epoll() {
+         const DEFAULT_TIMEOUT: i32 = 250;
+-- 
+2.98.0
+

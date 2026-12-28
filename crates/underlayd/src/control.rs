@@ -3,10 +3,10 @@
 use crate::agent::Agent;
 use crate::display::Displays;
 use crate::input::Inputs;
+use crate::krun::vm::VmHandle;
 use crate::pacing::Presents;
 use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
-use std::os::fd::RawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc;
@@ -19,7 +19,7 @@ const STOP_GRACE: Duration = Duration::from_secs(15);
 
 /// Give the agent first chance. Neither a blocked write nor a busy lock
 /// should delay the virtual button or push back the hard stop deadline.
-fn request_stop(shutdown: RawFd, timeout: Duration, ask: impl FnOnce() -> bool + Send + 'static) {
+fn request_stop(timeout: Duration, ask: impl FnOnce() -> bool + Send + 'static, shutdown: impl FnOnce() -> Result<()>) {
     let (sent, result) = mpsc::channel();
     let worker = std::thread::Builder::new().name("power-off".into()).spawn(move || {
         let _ = sent.send(ask());
@@ -28,11 +28,8 @@ fn request_stop(shutdown: RawFd, timeout: Duration, ask: impl FnOnce() -> bool +
         log::info!("control: asked the agent to power off");
         return;
     }
-    let one = 1u64.to_ne_bytes();
-    // SAFETY: libkrun provides a nonblocking shutdown fd for this VM.
-    let written = unsafe { libc::write(shutdown, one.as_ptr().cast(), one.len()) };
-    if written != one.len() as isize {
-        log::warn!("control: pressing the power button failed: {}", std::io::Error::last_os_error());
+    if let Err(error) = shutdown() {
+        log::warn!("control: pressing the power button failed: {error:#}");
     } else {
         log::info!("control: pressed the guest's power button");
     }
@@ -65,7 +62,7 @@ impl Control {
     /// Serves the socket on a thread of its own until the app goes away.
     /// Input goes to `inputs`; a stop request, or the app closing the
     /// socket, powers the guest off: through its agent if it has one, else
-    /// by pressing its power button (writing to `shutdown`). The process
+    /// by pressing its power button through libkrun. The process
     /// exits if the guest has not within `STOP_GRACE`.
     pub fn serve(
         mut self,
@@ -73,7 +70,7 @@ impl Control {
         displays: &'static Displays,
         presents: Option<&'static Presents>,
         agent: &'static Agent,
-        shutdown: RawFd,
+        shutdown: VmHandle,
     ) {
         std::thread::Builder::new()
             .name("control".into())
@@ -83,7 +80,11 @@ impl Control {
                     Err(e) => log::warn!("control: {e:#}; stopping the guest"),
                 }
                 let deadline = Instant::now() + STOP_GRACE;
-                request_stop(shutdown, Duration::from_secs(1), move || agent.power_off());
+                request_stop(
+                    Duration::from_secs(1),
+                    move || agent.power_off(),
+                    || shutdown.shutdown(),
+                );
                 // The app may already be gone. A stuck VM must still
                 // release its disk at the end of the original grace period.
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
@@ -166,7 +167,9 @@ impl Control {
                     Frame::Bridge(b) if b.topic == crate::shares::live::APP => crate::shares::live::request(agent, b),
                     Frame::Bridge(b) if b.topic.starts_with("share-live") || b.topic.starts_with("share-agent") => {}
                     Frame::Bridge(b) => agent.bridge(b),
-                    Frame::Suspended | Frame::Stats(_) => log::warn!("control: the app sent a frame that is ours to send"),
+                    Frame::Suspended | Frame::Stats(_) => {
+                        log::warn!("control: the app sent a frame that is ours to send")
+                    }
                     Frame::Stop => return Ok(()),
                 }
             }
@@ -178,31 +181,29 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::fd::AsRawFd;
 
     #[test]
     fn stalled_agent_cannot_block_the_power_button() {
-        let (button, mut peer) = UnixStream::pair().unwrap();
         let (_release, stalled) = mpsc::channel::<()>();
         let start = Instant::now();
-        request_stop(button.as_raw_fd(), Duration::from_millis(20), move || {
-            let _ = stalled.recv_timeout(Duration::from_secs(2));
-            true
-        });
+        let mut pressed = false;
+        request_stop(
+            Duration::from_millis(20),
+            move || {
+                let _ = stalled.recv_timeout(Duration::from_secs(2));
+                true
+            },
+            || {
+                pressed = true;
+                Ok(())
+            },
+        );
         assert!(start.elapsed() < Duration::from_secs(1));
-        let mut bytes = [0; 8];
-        peer.set_nonblocking(true).unwrap();
-        peer.read_exact(&mut bytes).unwrap();
-        assert_eq!(u64::from_ne_bytes(bytes), 1);
+        assert!(pressed);
     }
 
     #[test]
     fn successful_agent_request_does_not_press_the_button() {
-        let (button, mut peer) = UnixStream::pair().unwrap();
-        request_stop(button.as_raw_fd(), Duration::from_secs(1), || true);
-        drop(button);
-        let mut bytes = Vec::new();
-        peer.read_to_end(&mut bytes).unwrap();
-        assert!(bytes.is_empty());
+        request_stop(Duration::from_secs(1), || true, || panic!("pressed the power button"));
     }
 }

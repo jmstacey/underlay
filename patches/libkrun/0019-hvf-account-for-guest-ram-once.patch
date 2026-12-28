@@ -1,47 +1,35 @@
-From 9cf90e5c06b40386f3513f92388e904fe4ff8d2e Mon Sep 17 00:00:00 2001
-From: Codex <codex@localhost>
-Date: Wed, 16 Dec 2026 03:05:49 +0100
-Subject: [PATCH] hvf: account for shared guest RAM once on macOS
+From 04f7ef6bb197edbb2a4b61b13940f69229064a04 Mon Sep 17 00:00:00 2001
+From: Underlay <underlay@localhost>
+Date: Sun, 27 Dec 2026 21:16:22 -0700
+Subject: [PATCH] hvf: account for guest RAM once with Hypervisor-backed memory
 
-Use Hypervisor-backed memory for ordinary guest RAM and for the
-replacement blocks used by free-page reporting. Leave firmware and SHM
-alone. Preserve the addresses owned by GuestMemoryMmap, and release
-the original allocation after remapping. Reject partial host pages.
-
-Adapted from Thorin Farnsworth (thorinf), Steamac's Apache-2.0
-0024-hvf-use-hypervisor-backed-guest-ram.patch. Ported to libkrun
-1.19.8 with alignment checks and a signed guest footprint regression
-test across both allocation modes and reclaimed blocks.
-
-Source: https://github.com/fxgl/steamac/blob/82976cf1ccc9bc8444e8c585bbbd5fc8dadd029c/host/libkrun/patches/0024-hvf-use-hypervisor-backed-guest-ram.patch
-See https://github.com/libkrun/libkrun/issues/938
+Port Underlay patch 0028 for v2. Allocate initial guest RAM and replacement data blocks with hv_vm_allocate and retain the stable GuestMemoryMmap addresses through a shared Mach remap, then release the original alias. Keep firmware and SHM mappings untouched. Add partial-host-page rejection and the signed physical-footprint regression in the libkrun crate. Adapted from thorinf Steamac 0024, Apache-2.0.
 ---
- src/vmm/src/builder.rs      |  38 ++---
- src/vmm/src/lib.rs          |   2 +-
- src/vmm/src/macos/vstate.rs | 269 ++++++++++++++++++++++++++++++------
- 3 files changed, 251 insertions(+), 58 deletions(-)
+ src/libkrun/src/vmm/builder.rs      |  37 ++--
+ src/libkrun/src/vmm/macos/vstate.rs | 272 ++++++++++++++++++++++++----
+ 2 files changed, 254 insertions(+), 55 deletions(-)
 
-diff --git a/src/vmm/src/builder.rs b/src/vmm/src/builder.rs
-index 0281dd0..6d384ec 100644
---- a/src/vmm/src/builder.rs
-+++ b/src/vmm/src/builder.rs
-@@ -67,7 +67,7 @@ use crate::vmm_config::block::BlockBuilder;
- use crate::vmm_config::fs::FsDeviceConfig;
- use crate::vmm_config::kernel_cmdline::DEFAULT_KERNEL_CMDLINE;
- #[cfg(target_os = "macos")]
--use crate::vstate::map_guest_ram_in_blocks;
-+use crate::vstate::map_guest_ram;
- #[cfg(target_os = "linux")]
- use crate::vstate::KvmContext;
+diff --git a/src/libkrun/src/vmm/builder.rs b/src/libkrun/src/vmm/builder.rs
+index d56143a..170eed8 100644
+--- a/src/libkrun/src/vmm/builder.rs
++++ b/src/libkrun/src/vmm/builder.rs
+@@ -80,7 +80,7 @@ use crate::vmm::vstate::KvmContext;
  #[cfg(all(target_os = "linux", feature = "tee"))]
-@@ -1460,23 +1460,23 @@ pub struct PayloadConfig {
-     entry_addr: GuestAddress,
-     initrd_config: Option<InitrdConfig>,
-     kernel_cmdline: Option<String>,
+ use crate::vmm::vstate::MeasuredRegion;
+ #[cfg(target_os = "macos")]
+-use crate::vmm::vstate::map_guest_ram_in_blocks;
++use crate::vmm::vstate::map_guest_ram;
+ use crate::vmm::vstate::{Error as VstateError, Vcpu, VcpuConfig, Vm};
+ use arch::{ArchMemoryInfo, InitrdConfig};
+ use device_manager::shm::ShmManager;
+@@ -2079,23 +2079,23 @@ pub struct PayloadConfig {
+     pub initrd_config: Option<InitrdConfig>,
+     pub kernel_cmdline: Option<String>,
+     pub pvh: bool,
 -    /// Whether guest RAM is mapped in blocks, see [`map_guest_ram_in_blocks`].
 +    /// Whether guest RAM is mapped in blocks, see [`map_guest_ram`].
      #[cfg(target_os = "macos")]
-     ram_in_blocks: bool,
+     pub ram_in_blocks: bool,
  }
  
 -/// Maps guest RAM in blocks with `map`, and returns whether it worked. If it didn't, the VM still
@@ -66,7 +54,7 @@ index 0281dd0..6d384ec 100644
              info!(
                  "guest RAM: mapped in {} blocks of {} MiB",
                  (ram.end - ram.start).div_ceil(RECLAIM_BLOCK_SIZE),
-@@ -1484,11 +1484,9 @@ fn map_ram_in_blocks(
+@@ -2103,11 +2103,9 @@ fn map_ram_in_blocks(
              );
              true
          }
@@ -80,24 +68,23 @@ index 0281dd0..6d384ec 100644
              false
          }
      }
-@@ -1580,9 +1578,12 @@ pub fn create_guest_memory(
+@@ -2300,8 +2298,12 @@ pub fn create_guest_memory(
  
      // Before anything is written to RAM, which this throws away.
      #[cfg(target_os = "macos")]
--    let ram_in_blocks = vm_resources.balloon_free_page_reporting_mode
--        == FreePageReportingMode::Replace
--        && map_ram_in_blocks(&guest_mem, &arch_mem_info, map_guest_ram_in_blocks);
+-    let ram_in_blocks =
+-        ram_in_blocks && map_ram_in_blocks(&guest_mem, &arch_mem_info, map_guest_ram_in_blocks);
 +    let ram_in_blocks = map_ram(
 +        &guest_mem,
 +        &arch_mem_info,
-+        vm_resources.balloon_free_page_reporting_mode == FreePageReportingMode::Replace,
++        ram_in_blocks,
 +        map_guest_ram,
 +    );
  
-     let (guest_mem, entry_addr, initrd_config, cmdline) =
-         load_payload(vm_resources, guest_mem, &arch_mem_info, payload)?;
-@@ -2494,14 +2495,15 @@ pub mod tests {
-             create_guest_memory(64, &VmResources::default(), &Payload::Empty).unwrap();
+     let LoadedPayload {
+         guest_mem,
+@@ -3032,14 +3034,15 @@ pub mod tests {
+             create_guest_memory(64, None, None, &[], None, false, &Payload::Empty, false).unwrap();
  
          let mut asked = None;
 -        let in_blocks = map_ram_in_blocks(&guest_memory, &info, |_, ram| {
@@ -114,32 +101,19 @@ index 0281dd0..6d384ec 100644
      }
  
      #[test]
-diff --git a/src/vmm/src/lib.rs b/src/vmm/src/lib.rs
-index c73b9e2..cac3dcc 100644
---- a/src/vmm/src/lib.rs
-+++ b/src/vmm/src/lib.rs
-@@ -212,7 +212,7 @@ pub struct Vmm {
-     mmio_device_manager: MMIODeviceManager,
-     #[cfg(target_arch = "x86_64")]
-     pio_device_manager: PortIODeviceManager,
--    /// Whether guest RAM is mapped in blocks, see `map_guest_ram_in_blocks()`.
-+    /// Whether guest RAM is mapped in reclaimable Hypervisor-backed blocks.
-     #[cfg(target_os = "macos")]
-     ram_in_blocks: bool,
- }
-diff --git a/src/vmm/src/macos/vstate.rs b/src/vmm/src/macos/vstate.rs
-index f32080b..b950dec 100644
---- a/src/vmm/src/macos/vstate.rs
-+++ b/src/vmm/src/macos/vstate.rs
-@@ -21,6 +21,7 @@ use crate::vmm_config::machine_config::CpuFeaturesTemplate;
+diff --git a/src/libkrun/src/vmm/macos/vstate.rs b/src/libkrun/src/vmm/macos/vstate.rs
+index 8807939..3fd568a 100644
+--- a/src/libkrun/src/vmm/macos/vstate.rs
++++ b/src/libkrun/src/vmm/macos/vstate.rs
+@@ -21,6 +21,7 @@ use crate::vmm::vmm_config::machine_config::CpuFeaturesTemplate;
  use arch::ArchMemoryInfo;
- use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
+ use crossbeam_channel::{Receiver, Sender, after, select, unbounded};
  use devices::legacy::VcpuList;
-+use hvf::bindings::{hv_vm_allocate, hv_vm_deallocate, HV_ALLOCATE_DEFAULT};
++use hvf::bindings::{HV_ALLOCATE_DEFAULT, hv_vm_allocate, hv_vm_deallocate};
  use hvf::{HvfVcpu, HvfVm, VcpuExit, Vcpus};
  use utils::eventfd::EventFd;
  use utils::worker_message::RECLAIM_BLOCK_SIZE;
-@@ -92,18 +93,90 @@ impl Display for Error {
+@@ -96,18 +97,91 @@ impl Display for Error {
  
  pub type Result<T> = result::Result<T, Error>;
  
@@ -158,6 +132,7 @@ index f32080b..b950dec 100644
 +unsafe extern "C" {
 +    fn mach_task_self() -> libc::mach_port_t;
 +
++    #[allow(clippy::too_many_arguments)]
 +    fn mach_vm_remap(
 +        target_task: libc::mach_port_t,
 +        target_address: *mut u64,
@@ -239,7 +214,7 @@ index f32080b..b950dec 100644
  unsafe fn map_fresh_blocks(host_addr: *mut u8, guest_addr: u64, len: u64) -> io::Result<()> {
      let end = guest_addr + len;
      let mut first_err = None;
-@@ -111,31 +184,27 @@ unsafe fn map_fresh_blocks(host_addr: *mut u8, guest_addr: u64, len: u64) -> io:
+@@ -115,31 +189,27 @@ unsafe fn map_fresh_blocks(host_addr: *mut u8, guest_addr: u64, len: u64) -> io:
      while addr < end {
          let block_end = (addr + 1).next_multiple_of(RECLAIM_BLOCK_SIZE).min(end);
          // SAFETY: the block is within the range, which the caller vouches for.
@@ -283,7 +258,7 @@ index f32080b..b950dec 100644
      for region in guest_mem.iter() {
          let start = region.start_addr().raw_value().max(ram.start);
          let end = (region.start_addr().raw_value() + region.len()).min(ram.end);
-@@ -145,8 +214,14 @@ pub fn map_guest_ram_in_blocks(guest_mem: &GuestMemoryMmap, ram: Range<u64>) ->
+@@ -149,8 +219,14 @@ pub fn map_guest_ram_in_blocks(guest_mem: &GuestMemoryMmap, ram: Range<u64>) ->
          let host_addr = guest_mem
              .get_host_address(GuestAddress(start))
              .map_err(io::Error::other)?;
@@ -300,7 +275,7 @@ index f32080b..b950dec 100644
      }
      Ok(())
  }
-@@ -221,15 +296,14 @@ impl Vm {
+@@ -225,15 +301,14 @@ impl Vm {
          }
      }
  
@@ -319,7 +294,7 @@ index f32080b..b950dec 100644
      /// An error means that it couldn't be mapped into the guest again.
      pub fn reclaim_memory(
          &self,
-@@ -246,7 +320,7 @@ impl Vm {
+@@ -250,7 +325,7 @@ impl Vm {
              );
              return Ok(false);
          }
@@ -328,16 +303,7 @@ index f32080b..b950dec 100644
          // whatever else the VMM has mapped after the region.
          let Ok(slice) = guest_mem.get_slice(GuestAddress(guest_addr), len as usize) else {
              warn!(
-@@ -742,7 +816,7 @@ mod tests {
-     use std::collections::HashSet;
-     use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
- 
--    /// The tests don't run the vCPUs, so any IPA size that HVF supports will do.
-+    /// The configuration tests only need an IPA size supported by HVF.
-     const TEST_IPA_SIZE: u32 = 36;
- 
-     // Auxiliary function being used throughout the tests.
-@@ -899,10 +973,127 @@ mod tests {
+@@ -947,10 +1022,131 @@ mod tests {
          }
      }
  
@@ -361,7 +327,11 @@ index f32080b..b950dec 100644
 +    #[test]
 +    #[ignore = "measures process-wide physical footprint"]
 +    fn test_hvf_guest_ram_footprint() {
-+        use hvf::bindings::*;
++        use hvf::bindings::{
++            HV_SUCCESS, hv_exit_reason_t_HV_EXIT_REASON_EXCEPTION,
++            hv_reg_t_HV_REG_CPSR, hv_reg_t_HV_REG_PC, hv_reg_t_HV_REG_X0, hv_reg_t_HV_REG_X1,
++            hv_reg_t_HV_REG_X2, hv_vcpu_create, hv_vcpu_destroy, hv_vcpu_run, hv_vcpu_set_reg,
++        };
 +
 +        fn footprint() -> u64 {
 +            let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
@@ -450,7 +420,7 @@ index f32080b..b950dec 100644
 +                eprintln!("blocks={blocks} pass={pass} charged={charged} bytes for {size}");
 +                assert!((size * 3 / 4..size * 5 / 4).contains(&charged));
 +            }
-+            vm.hvf_vm().unmap_memory(base, ram.end - base).unwrap();
++            vm.hvf_vm.unmap_memory(base, ram.end - base).unwrap();
 +        }
 +        // SAFETY: this is the creating thread and there is no active run.
 +        unsafe {
@@ -466,7 +436,7 @@ index f32080b..b950dec 100644
          touch(&gm, ram.clone(), 1);
  
          let mut objects = HashSet::new();
-@@ -924,7 +1115,7 @@ mod tests {
+@@ -972,7 +1168,7 @@ mod tests {
              (GuestAddress(ram.start), (ram.end - ram.start) as usize),
          ])
          .unwrap();
@@ -475,7 +445,7 @@ index f32080b..b950dec 100644
  
          assert_eq!(vm_map::entry(host_addr(&gm, 0)).size, 4 * MIB);
          for block in ram.step_by(RECLAIM_BLOCK_SIZE as usize) {
-@@ -938,7 +1129,7 @@ mod tests {
+@@ -986,7 +1182,7 @@ mod tests {
          // RAM that starts and ends in the middle of a block has a shorter first and last block.
          let start = DRAM_MEM_START_EFI + MIB;
          let (gm, ram) = ram_memory(start, 6 * MIB);
@@ -484,7 +454,7 @@ index f32080b..b950dec 100644
          touch(&gm, ram, 1);
  
          let entries: Vec<_> = [start, start + MIB, start + 3 * MIB, start + 5 * MIB]
-@@ -962,7 +1153,7 @@ mod tests {
+@@ -1010,7 +1206,7 @@ mod tests {
      #[test]
      fn test_map_fresh_blocks_frees_the_pages_of_whole_blocks() {
          let (gm, ram) = ram_memory(DRAM_MEM_START_EFI, 16 * MIB);
@@ -493,7 +463,7 @@ index f32080b..b950dec 100644
          touch(&gm, ram.clone(), 1);
          let run = ram.start + 2 * MIB..ram.start + 8 * MIB;
  
-@@ -992,7 +1183,7 @@ mod tests {
+@@ -1040,7 +1236,7 @@ mod tests {
          let mut vm = test_vm();
          // Where no other test maps memory into the same VM.
          let (gm, ram) = ram_memory(DRAM_MEM_START_EFI + (1 << 30), 16 * MIB);
@@ -502,7 +472,7 @@ index f32080b..b950dec 100644
          vm.memory_init(&gm).unwrap();
          touch(&gm, ram.clone(), 1);
          let run = ram.start + 2 * MIB..ram.start + 8 * MIB;
-@@ -1015,7 +1206,7 @@ mod tests {
+@@ -1064,7 +1260,7 @@ mod tests {
      fn test_reclaim_memory_refuses_what_is_not_whole_blocks() {
          let mut vm = test_vm();
          let (gm, ram) = ram_memory(DRAM_MEM_START_EFI + (2 << 30), 16 * MIB);

@@ -1,0 +1,262 @@
+From 5a52a51023275ee7b2af7c4ba083f27493090a39 Mon Sep 17 00:00:00 2001
+From: Underlay <underlay@localhost>
+Date: Sun, 27 Dec 2026 21:10:29 -0700
+Subject: [PATCH] virtio-net: tolerate proxy absence and reconnect
+
+Port Underlay patches 0009 and 0011 by seg6. A unixgram backend opened for a proxy path can start unconnected, remembers the peer, and retries at most once a second after the proxy goes away; the vfkit handshake is resent on reconnect. The worker completes descriptors for frames the backend cannot take instead of losing them, preserving the transmit queue.
+---
+ src/devices/src/virtio/net/unixgram.rs        | 109 +++++++++++++++++-
+ src/devices/src/virtio/net/worker/unix.rs     |  24 +++-
+ .../src/virtio/net/worker/unix/tests.rs       |   6 +-
+ 3 files changed, 131 insertions(+), 8 deletions(-)
+
+diff --git a/src/devices/src/virtio/net/unixgram.rs b/src/devices/src/virtio/net/unixgram.rs
+index b9fbebf..d086ec0 100644
+--- a/src/devices/src/virtio/net/unixgram.rs
++++ b/src/devices/src/virtio/net/unixgram.rs
+@@ -8,6 +8,7 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+ use std::path::PathBuf;
+ use std::process;
+ use std::sync::atomic::{AtomicU32, Ordering};
++use std::time::{Duration, Instant};
+ 
+ #[cfg(target_os = "macos")]
+ use super::MAX_BUFFER_SIZE;
+@@ -43,9 +44,17 @@ const SOCKET_SNDBUF_VNET_HDR: usize = DEFAULT_SOCKET_BUF_SIZE;
+ 
+ const SOCKET_RCVBUF: usize = DEFAULT_SOCKET_BUF_SIZE;
+ 
++/// How often a backend whose proxy went away tries to reach it again.
++const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
++
+ pub struct Unixgram {
+     fd: OwnedFd,
+     retries: u64,
++    /// The proxy's address and whether it wants the vfkit magic, when this backend opened the
++    /// connection itself and so can open it again.
++    peer: Option<(UnixAddr, bool)>,
++    /// When the proxy was last tried after it went away.
++    last_reconnect: Option<Instant>,
+     /// Frames on the socket start with the virtio-net header, so the peer can
+     /// use and produce segmentation and checksum offload.
+     vnet_hdr: bool,
+@@ -85,10 +94,37 @@ impl Unixgram {
+         Self {
+             fd,
+             retries: 0,
++            peer: None,
++            last_reconnect: None,
+             vnet_hdr: false,
+         }
+     }
+ 
++    /// Connects to the proxy again after it went away (a restarted proxy listens on the same
++    /// path), at most once per RECONNECT_INTERVAL. True if connected.
++    fn reconnect(&mut self) -> bool {
++        let Some((addr, magic)) = &self.peer else {
++            return false;
++        };
++        let now = Instant::now();
++        if self
++            .last_reconnect
++            .is_some_and(|t| now.duration_since(t) < RECONNECT_INTERVAL)
++        {
++            return false;
++        }
++        self.last_reconnect = Some(now);
++        if connect(self.fd.as_raw_fd(), addr).is_err() {
++            return false;
++        }
++        if *magic && send(self.fd.as_raw_fd(), &VFKIT_MAGIC, MsgFlags::empty()).is_err() {
++            return false;
++        }
++        info!("reconnected to the network proxy");
++        self.last_reconnect = None;
++        true
++    }
++
+     /// Keep the virtio-net header on the socket instead of stripping it on
+     /// transmit and zero-filling it on receive.
+     pub fn with_vnet_hdr(mut self, vnet_hdr: bool) -> Self {
+@@ -124,10 +160,19 @@ impl Unixgram {
+         bind(fd.as_raw_fd(), &local_addr).map_err(ConnectError::Binding)?;
+ 
+         // Connect so we don't need to use the peer address again. This also
+-        // allows the server to remove the socket after the connection.
+-        connect(fd.as_raw_fd(), &peer_addr).map_err(ConnectError::Binding)?;
++        // allows the server to remove the socket after the connection. A
++        // proxy that is not there yet is connected to from the guest's first
++        // frame, as one that went away would be.
++        let connected = match connect(fd.as_raw_fd(), &peer_addr) {
++            Ok(()) => true,
++            Err(e @ (nix::Error::ENOENT | nix::Error::ECONNREFUSED)) => {
++                log::warn!("network proxy at {path:?} is not there yet ({e}); connecting later");
++                false
++            }
++            Err(e) => return Err(ConnectError::Binding(e)),
++        };
+ 
+-        if send_vfkit_magic {
++        if connected && send_vfkit_magic {
+             send(fd.as_raw_fd(), &VFKIT_MAGIC, MsgFlags::empty())
+                 .map_err(ConnectError::SendingMagic)?;
+         }
+@@ -151,7 +196,9 @@ impl Unixgram {
+             getsockopt(&fd, sockopt::RcvBuf)
+         );
+ 
+-        Ok(Self::new(fd).with_vnet_hdr(vnet_hdr))
++        let mut backend = Self::new(fd).with_vnet_hdr(vnet_hdr);
++        backend.peer = Some((peer_addr, send_vfkit_magic));
++        Ok(backend)
+     }
+ }
+ 
+@@ -189,7 +236,21 @@ impl NetBackend for Unixgram {
+     /// Try to write a frame to the proxy.
+     fn write_frame(&mut self, hdr_len: usize, buf: &mut [u8]) -> Result<(), WriteError> {
+         let start = if self.vnet_hdr { 0 } else { hdr_len };
+-        let ret = match send(self.fd.as_raw_fd(), &buf[start..], MsgFlags::empty()) {
++        let mut sent = send(self.fd.as_raw_fd(), &buf[start..], MsgFlags::empty());
++        // The proxy went away: its socket is gone (ECONNREFUSED, ENOENT) or the connection with it
++        // (ECONNRESET the first time, then EDESTADDRREQ or ENOTCONN).
++        if matches!(
++            sent,
++            Err(nix::Error::ECONNREFUSED
++                | nix::Error::ECONNRESET
++                | nix::Error::ENOENT
++                | nix::Error::EDESTADDRREQ
++                | nix::Error::ENOTCONN)
++        ) && self.reconnect()
++        {
++            sent = send(self.fd.as_raw_fd(), &buf[start..], MsgFlags::empty());
++        }
++        let ret = match sent {
+             Ok(ret) => ret,
+             // macOS returns ENOBUFS; Linux returns EAGAIN when the socket buffer is full.
+             #[allow(unreachable_patterns)]
+@@ -314,6 +375,44 @@ mod tests {
+         assert_eq!(buf, frame);
+     }
+ 
++    #[test]
++    fn waits_for_proxy_and_reconnects_after_restart() {
++        let path = std::env::temp_dir().join(format!("krun-net-test-{}.sock", process::id()));
++        let _ = unlink(&path);
++        let serve = || {
++            let fd = socket(
++                AddressFamily::Unix,
++                SockType::Datagram,
++                SockFlag::empty(),
++                None,
++            )
++            .unwrap();
++            let addr = UnixAddr::new(&path).unwrap();
++            bind(fd.as_raw_fd(), &addr).unwrap();
++            fd
++        };
++        let mut backend = Unixgram::open(path.clone(), true, false).unwrap();
++        let server = serve();
++        let mut frame = [0x11u8; VNET_HDR_LEN + 4];
++        backend.write_frame(VNET_HDR_LEN, &mut frame).unwrap();
++        let mut got = [0u8; 64];
++        let n = recv(server.as_raw_fd(), &mut got, MsgFlags::empty()).unwrap();
++        assert_eq!(&got[..n], &VFKIT_MAGIC);
++        let n = recv(server.as_raw_fd(), &mut got, MsgFlags::empty()).unwrap();
++        assert_eq!(&got[..n], &frame[VNET_HDR_LEN..]);
++
++        drop(server);
++        let _ = unlink(&path);
++        backend.last_reconnect = None;
++        let server = serve();
++        backend.write_frame(VNET_HDR_LEN, &mut frame).unwrap();
++        let n = recv(server.as_raw_fd(), &mut got, MsgFlags::empty()).unwrap();
++        assert_eq!(&got[..n], &VFKIT_MAGIC);
++        let n = recv(server.as_raw_fd(), &mut got, MsgFlags::empty()).unwrap();
++        assert_eq!(&got[..n], &frame[VNET_HDR_LEN..]);
++        let _ = unlink(&path);
++    }
++
+     #[test]
+     fn drops_frames_shorter_than_the_header_with_vnet_hdr() {
+         let (ours, peer) = pair();
+diff --git a/src/devices/src/virtio/net/worker/unix.rs b/src/devices/src/virtio/net/worker/unix.rs
+index 8e821e9..8ff6b07 100644
+--- a/src/devices/src/virtio/net/worker/unix.rs
++++ b/src/devices/src/virtio/net/worker/unix.rs
+@@ -35,6 +35,8 @@ pub struct NetWorker {
+     tx_frame_buf: [u8; MAX_BUFFER_SIZE],
+     tx_frame_len: usize,
+     tx_has_deferred_frame: bool,
++    /// Frames dropped since the backend last took one.
++    tx_dropped: u64,
+ }
+ 
+ impl NetWorker {
+@@ -80,6 +82,7 @@ impl NetWorker {
+             tx_frame_len: 0,
+             tx_iovec: Vec::with_capacity(QUEUE_SIZE as usize),
+             tx_has_deferred_frame: false,
++            tx_dropped: 0,
+         })
+     }
+ 
+@@ -381,6 +384,13 @@ impl NetWorker {
+             {
+                 Ok(()) => {
+                     self.tx_frame_len = 0;
++                    if self.tx_dropped > 0 {
++                        log::info!(
++                            "network backend is sending again after {} dropped frames",
++                            self.tx_dropped
++                        );
++                        self.tx_dropped = 0;
++                    }
+                     tx_queue
+                         .add_used(&self.mem, head_index, 0)
+                         .map_err(TxError::QueueError)?;
+@@ -412,7 +422,19 @@ impl NetWorker {
+                     break;
+                 }
+                 Err(e @ WriteError::Internal(_) | e @ WriteError::ProcessNotRunning) => {
+-                    return Err(TxError::Backend(e));
++                    // The backend cannot take the frame and waiting will not change that (the
++                    // proxy is gone). Drop it as a NIC with no link would: a descriptor the guest
++                    // never gets back stops its transmit queue for good.
++                    self.tx_frame_len = 0;
++                    tx_queue
++                        .add_used(&self.mem, head_index, 0)
++                        .map_err(TxError::QueueError)?;
++                    raise_irq = true;
++                    if self.tx_dropped == 0 {
++                        log::error!("dropping frames the network backend cannot send: {e:?}");
++                    }
++                    self.tx_dropped += 1;
++                    continue;
+                 }
+             }
+         }
+diff --git a/src/devices/src/virtio/net/worker/unix/tests.rs b/src/devices/src/virtio/net/worker/unix/tests.rs
+index 5c4e002..9a80761 100644
+--- a/src/devices/src/virtio/net/worker/unix/tests.rs
++++ b/src/devices/src/virtio/net/worker/unix/tests.rs
+@@ -121,6 +121,7 @@ impl<'a> TestWorker<'a> {
+             tx_frame_buf: [0; MAX_BUFFER_SIZE],
+             tx_frame_len: 0,
+             tx_has_deferred_frame: false,
++            tx_dropped: 0,
+         };
+         Self {
+             worker,
+@@ -232,8 +233,9 @@ fn write_error_without_pending_frame_keeps_processing_queued_entries() {
+ 
+         assert!(!t.worker.tx_has_deferred_frame);
+         assert_eq!(t.worker.tx_q.queue.next_avail.0, 2);
+-        assert_eq!(t.tx.used.idx.get(), 1);
+-        assert_eq!(t.tx.used.ring[0].get().id, 1);
++        assert_eq!(t.tx.used.idx.get(), 2);
++        assert_eq!(t.tx.used.ring[0].get().id, 0);
++        assert_eq!(t.tx.used.ring[1].get().id, 1);
+         assert_eq!(t.interrupts.0.load(Ordering::SeqCst), 1);
+         assert_eq!(
+             t.backend.lock().unwrap().completed,

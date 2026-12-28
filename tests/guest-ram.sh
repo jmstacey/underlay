@@ -21,7 +21,7 @@ test_crate() {
     shift
     cargo test --locked --release --lib -p "$package" --no-default-features --features blk,net -- "$@" --test-threads=1
 }
-test_crate krun-vmm
+test_crate libkrun
 test_crate krun-devices virtio::balloon::
-test_crate krun-vmm --ignored --nocapture --exact macos::vstate::tests::test_hvf_guest_ram_footprint | tee "$tmp/result"
+test_crate libkrun --ignored --nocapture --exact vmm::macos::vstate::tests::test_hvf_guest_ram_footprint | tee "$tmp/result"
 grep -q 'test result: ok. 1 passed' "$tmp/result"

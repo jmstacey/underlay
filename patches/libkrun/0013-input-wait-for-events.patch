@@ -1,0 +1,27 @@
+From 43eb448e26119c209c636344e4ac21875ecad635 Mon Sep 17 00:00:00 2001
+From: Underlay <underlay@localhost>
+Date: Sun, 27 Dec 2026 18:31:14 -0700
+Subject: [PATCH] input: wait for events instead of polling
+
+Port the input worker half of Underlay 0023 by seg6. The readiness event, virtqueues and stop event already wake the worker.
+---
+ src/devices/src/virtio/input/worker.rs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/devices/src/virtio/input/worker.rs b/src/devices/src/virtio/input/worker.rs
+index 297d52d..5650d6c 100644
+--- a/src/devices/src/virtio/input/worker.rs
++++ b/src/devices/src/virtio/input/worker.rs
+@@ -110,7 +110,8 @@ impl InputWorker {
+         let mut events = vec![EpollEvent::default(); 16];
+ 
+         'event_loop: loop {
+-            let num_events = match epoll.wait(events.len(), 1000, &mut events) {
++            // Queues and the stop descriptor wake the worker; no periodic poll is needed.
++            let num_events = match epoll.wait(events.len(), -1, &mut events) {
+                 Ok(n) => n,
+                 Err(e) => {
+                     error!("Epoll wait failed: {:?}", e);
+-- 
+2.98.0
+

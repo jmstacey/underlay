@@ -1,0 +1,614 @@
+From 8ee631bf32dd6417d81ad7374be617a32c684445 Mon Sep 17 00:00:00 2001
+From: Underlay <underlay@localhost>
+Date: Sun, 27 Dec 2026 21:05:55 -0700
+Subject: [PATCH] virtio-gpu: hold flush fences until the display shows frames
+
+Port Underlay patches 0006 by seg6 and 0020 to the v2 display context and GPU worker. Optional present-fence callbacks report pending frames and shown outputs; one descriptor per flush waits for all mirrored outputs and supersedes older held frames. Unfenced or already-complete flushes answer immediately.
+---
+ bindings/libkrun-via-cdylib/ffier-krun.json | 82 +++++++++++++++++-
+ include/libkrun.h                           | 27 ++++++
+ src/devices/src/virtio/gpu/mod.rs           |  1 +
+ src/devices/src/virtio/gpu/presents.rs      | 84 ++++++++++++++++++
+ src/devices/src/virtio/gpu/virtio_gpu.rs    | 45 +++++++++-
+ src/devices/src/virtio/gpu/worker.rs        | 95 +++++++++++++++++----
+ src/display/src/lib.rs                      | 26 ++++++
+ 7 files changed, 340 insertions(+), 20 deletions(-)
+ create mode 100644 src/devices/src/virtio/gpu/presents.rs
+
+diff --git a/bindings/libkrun-via-cdylib/ffier-krun.json b/bindings/libkrun-via-cdylib/ffier-krun.json
+index d59902e..f46b2d1 100644
+--- a/bindings/libkrun-via-cdylib/ffier-krun.json
++++ b/bindings/libkrun-via-cdylib/ffier-krun.json
+@@ -4876,6 +4876,11 @@
+           "name": "CURSOR",
+           "c_name": "KRUN_DISPLAY_FEATURES_CURSOR",
+           "value": 16
++        },
++        {
++          "name": "PRESENT_FENCE",
++          "c_name": "KRUN_DISPLAY_FEATURES_PRESENT_FENCE",
++          "value": 8
+         }
+       ]
+     },
+@@ -5736,10 +5741,83 @@
+             "index": 12,
+             "has_default": true
+           }
++        },
++        {
++          "name": "present_dmabuf_pending",
++          "doc": [
++            " Presents the DMA-BUF attached to `scanout_id`. Returns true when the",
++            " frame is not on screen yet and will be reported by `take_presented`."
++          ],
++          "receiver": "mut",
++          "params": [
++            {
++              "name": "scanout_id",
++              "param_kind": "regular",
++              "type": "u32"
++            },
++            {
++              "name": "damage_area",
++              "param_kind": "regular",
++              "type": "Rect",
++              "ref_kind": "shared",
++              "optional": true
++            }
++          ],
++          "ret": {
++            "return_kind": "result",
++            "ok": {
++              "type": "bool"
++            },
++            "err_type": "DisplayBackendError",
++            "c_convention": "out_param"
++          },
++          "ffi_name": "krun_display_context_present_dmabuf_pending",
++          "trait_definition": {
++            "index": 13,
++            "has_default": true
++          }
++        },
++        {
++          "name": "presented_fd",
++          "doc": [
++            " A descriptor that becomes readable when a pending frame is shown, or -1."
++          ],
++          "receiver": "mut",
++          "params": [],
++          "ret": {
++            "return_kind": "value",
++            "type": "i32"
++          },
++          "ffi_name": "krun_display_context_presented_fd",
++          "trait_definition": {
++            "index": 14,
++            "has_default": true
++          }
++        },
++        {
++          "name": "take_presented",
++          "doc": [
++            " Returns a bit per scanout whose pending frame has been shown."
++          ],
++          "receiver": "mut",
++          "params": [],
++          "ret": {
++            "return_kind": "result",
++            "ok": {
++              "type": "u32"
++            },
++            "err_type": "DisplayBackendError",
++            "c_convention": "out_param"
++          },
++          "ffi_name": "krun_display_context_take_presented",
++          "trait_definition": {
++            "index": 15,
++            "has_default": true
++          }
+         }
+       ],
+-      "own_method_count": 13,
+-      "num_slots": 13
++      "own_method_count": 16,
++      "num_slots": 16
+     },
+     {
+       "name": "InputBackend",
+diff --git a/include/libkrun.h b/include/libkrun.h
+index 522f2da..4d9a12d 100644
+--- a/include/libkrun.h
++++ b/include/libkrun.h
+@@ -340,6 +340,7 @@ typedef struct {
+ #define KRUN_DISPLAY_FEATURES_BASIC_FRAMEBUFFER 1
+ #define KRUN_DISPLAY_FEATURES_DMABUF_FRAMEBUFFER 2
+ #define KRUN_DISPLAY_FEATURES_CURSOR 16
++#define KRUN_DISPLAY_FEATURES_PRESENT_FENCE 8
+ 
+ /* ========================================================================
+  * LogOptions
+@@ -1592,6 +1593,17 @@ typedef struct {
+      * store an owned KrunDisplayBackendError for that result in *err_out or, for a
+      * payload-free error, leave *err_out NULL. */
+     KrunResult (*move_cursor)(void* self_data, uint32_t scanout_id, uint32_t x, uint32_t y, KrunError* err_out);
++    /* On success, return 0, write *result, and leave *err_out NULL.
++     * On error, return one of the KrunDisplayBackendError result constants and either
++     * store an owned KrunDisplayBackendError for that result in *err_out or, for a
++     * payload-free error, leave *err_out NULL. */
++    KrunResult (*present_dmabuf_pending)(void* self_data, uint32_t scanout_id, const KrunRect* damage_area, bool* result, KrunError* err_out);
++    int32_t (*presented_fd)(void* self_data);
++    /* On success, return 0, write *result, and leave *err_out NULL.
++     * On error, return one of the KrunDisplayBackendError result constants and either
++     * store an owned KrunDisplayBackendError for that result in *err_out or, for a
++     * payload-free error, leave *err_out NULL. */
++    KrunResult (*take_presented)(void* self_data, uint32_t* result, KrunError* err_out);
+ } KrunDisplayContextVtable;
+ 
+ /* ========================================================================
+@@ -1728,6 +1740,21 @@ typedef KrunResult (*krun_display_context_set_cursor_fn)(KrunDisplayContext hand
+ KrunResult krun_display_context_move_cursor(KrunDisplayContext handle, uint32_t scanout_id, uint32_t x, uint32_t y, KrunError* err_out);
+ typedef KrunResult (*krun_display_context_move_cursor_fn)(KrunDisplayContext handle, uint32_t scanout_id, uint32_t x, uint32_t y, KrunError* err_out);
+ 
++/**
++ * Presents the DMA-BUF attached to `scanout_id`. Returns true when the
++ * frame is not on screen yet and will be reported by `take_presented`.
++ */
++KrunResult krun_display_context_present_dmabuf_pending(KrunDisplayContext handle, uint32_t scanout_id, const KrunRect* damage_area, bool* result, KrunError* err_out);
++typedef KrunResult (*krun_display_context_present_dmabuf_pending_fn)(KrunDisplayContext handle, uint32_t scanout_id, const KrunRect* damage_area, bool* result, KrunError* err_out);
++
++/** A descriptor that becomes readable when a pending frame is shown, or -1. */
++int32_t krun_display_context_presented_fd(KrunDisplayContext handle);
++typedef int32_t (*krun_display_context_presented_fd_fn)(KrunDisplayContext handle);
++
++/** Returns a bit per scanout whose pending frame has been shown. */
++KrunResult krun_display_context_take_presented(KrunDisplayContext handle, uint32_t* result, KrunError* err_out);
++typedef KrunResult (*krun_display_context_take_presented_fn)(KrunDisplayContext handle, uint32_t* result, KrunError* err_out);
++
+ void krun_display_context_destroy(KrunDisplayContext handle);
+ typedef void (*krun_display_context_destroy_fn)(KrunDisplayContext handle);
+ 
+diff --git a/src/devices/src/virtio/gpu/mod.rs b/src/devices/src/virtio/gpu/mod.rs
+index c252a26..cfd7956 100644
+--- a/src/devices/src/virtio/gpu/mod.rs
++++ b/src/devices/src/virtio/gpu/mod.rs
+@@ -1,4 +1,5 @@
+ mod device;
++mod presents;
+ mod protocol;
+ pub(crate) mod virtio_gpu;
+ mod worker;
+diff --git a/src/devices/src/virtio/gpu/presents.rs b/src/devices/src/virtio/gpu/presents.rs
+new file mode 100644
+index 0000000..9b58ca7
+--- /dev/null
++++ b/src/devices/src/virtio/gpu/presents.rs
+@@ -0,0 +1,84 @@
++//! A flush owns a single descriptor, even when its resource is mirrored.
++//! Scanout masks of outstanding commands never overlap. At most one
++//! descriptor per output can therefore be outstanding.
++pub(super) struct Presents<T>(Vec<(u32, T)>);
++
++impl<T> Presents<T> {
++    pub fn new() -> Self {
++        Self(Vec::new())
++    }
++
++    /// The backend reported these outputs, or accepted newer frames for
++    /// them. Remove only their bits. A flush also awaiting another screen
++    /// must keep its descriptor until that screen completes too.
++    pub fn release(&mut self, mask: u32, mut complete: impl FnMut(&T)) -> bool {
++        let before = self.0.len();
++        self.0.retain_mut(|(waiting, desc)| {
++            *waiting &= !mask;
++            if *waiting == 0 {
++                complete(desc);
++                false
++            } else {
++                true
++            }
++        });
++        self.0.len() != before
++    }
++
++    /// A flush without a fence still replaces older frames, but holds no
++    /// descriptor of its own.
++    pub fn submit(&mut self, mask: u32, desc: Option<T>, complete: impl FnMut(&T)) -> bool {
++        debug_assert_ne!(mask, 0);
++        let used = self.release(mask, complete);
++        if let Some(desc) = desc {
++            self.0.push((mask, desc));
++        }
++        used
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn mirrors_complete_once_in_either_order() {
++        for first in [1, 2] {
++            let mut queue = Presents::new();
++            let mut replies = Vec::new();
++            let mut reply = |desc: &u16| replies.push(*desc);
++            assert!(!queue.submit(3, Some(41), &mut reply));
++            assert!(!queue.release(first, &mut reply));
++            assert!(!queue.release(first, &mut reply));
++            assert!(queue.release(3 ^ first, &mut reply));
++            assert!(!queue.release(3, &mut reply));
++            assert_eq!(replies, [41]);
++        }
++    }
++
++    #[test]
++    fn replacement_and_disconnect_do_not_steal_another_output() {
++        let mut queue = Presents::new();
++        let mut replies = Vec::new();
++        let mut reply = |desc: &u16| replies.push(*desc);
++        queue.submit(3, Some(1), &mut reply);
++        assert!(!queue.submit(1, Some(2), &mut reply));
++        assert!(queue.release(2, &mut reply)); // Second screen disconnected.
++        assert!(!queue.release(2, &mut reply));
++        assert!(queue.submit(1, None, &mut reply)); // Unfenced replacement.
++        assert!(!queue.release(1, &mut reply));
++        assert_eq!(replies, [1, 2]);
++    }
++
++    #[test]
++    fn coalesced_reports_release_independent_commands() {
++        let mut queue = Presents::new();
++        let mut replies = Vec::new();
++        let mut reply = |desc: &u16| replies.push(*desc);
++        queue.submit(1, Some(1), &mut reply);
++        queue.submit(2, Some(2), &mut reply);
++        assert!(queue.submit(3, Some(3), &mut reply));
++        assert!(queue.release(3, &mut reply));
++        assert_eq!(replies, [1, 2, 3]);
++    }
++}
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index 345c53a..1212aea 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -4,7 +4,7 @@ use std::env;
+ #[cfg(target_os = "linux")]
+ use std::ffi::OsString;
+ use std::io::{self, IoSliceMut};
+-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
++use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
+ #[cfg(target_os = "linux")]
+ use std::path::PathBuf;
+ use std::result;
+@@ -323,6 +323,8 @@ pub struct VirtioGpu<B> {
+     displays: Box<[DisplayInfo]>,
+     display_context: B,
+     supports_cursor: bool,
++    present_fence: bool,
++    pending_present: u32,
+     #[cfg(target_os = "macos")]
+     imports: BTreeMap<u32, Vec<(DmabufInfo, u32)>>,
+ }
+@@ -475,7 +477,9 @@ impl<B: DisplayContext> VirtioGpu<B> {
+             }
+         };
+ 
+-        let supports_cursor = display_backend.features().contains(DisplayFeatures::CURSOR);
++        let features = display_backend.features();
++        let supports_cursor = features.contains(DisplayFeatures::CURSOR);
++        let present_fence = features.contains(DisplayFeatures::PRESENT_FENCE);
+         let mut display_context = display_backend
+             .create_context()
+             .expect("Failed to create display context");
+@@ -489,6 +493,8 @@ impl<B: DisplayContext> VirtioGpu<B> {
+             displays,
+             display_context,
+             supports_cursor,
++            present_fence,
++            pending_present: 0,
+             #[cfg(target_os = "macos")]
+             imports: BTreeMap::new(),
+             #[cfg(target_os = "macos")]
+@@ -821,7 +827,13 @@ impl<B: DisplayContext> VirtioGpu<B> {
+             };
+             #[cfg(target_os = "macos")]
+             if scanout.dmabuf.is_some() {
+-                self.display_context.present_dmabuf(scanout_id, Some(&rect))?;
++                if self.present_fence {
++                    if self.display_context.present_dmabuf_pending(scanout_id, Some(&rect))? {
++                        self.pending_present |= 1 << scanout_id;
++                    }
++                } else {
++                    self.display_context.present_dmabuf(scanout_id, Some(&rect))?;
++                }
+                 continue;
+             }
+             let frame_id = self.display_context.alloc_frame(scanout_id)?;
+@@ -854,6 +866,31 @@ impl<B: DisplayContext> VirtioGpu<B> {
+         Ok(OkNoData)
+     }
+ 
++    /// Scanouts whose frame the current command left waiting to be shown.
++    pub fn take_pending_present(&mut self) -> u32 {
++        std::mem::take(&mut self.pending_present)
++    }
++
++    /// The display backend's present descriptor, if it reports shown frames.
++    pub fn presented_fd(&mut self) -> Option<RawFd> {
++        if !self.present_fence {
++            return None;
++        }
++        let fd = self.display_context.presented_fd();
++        (fd >= 0).then_some(fd)
++    }
++
++    /// The scanouts whose pending frames have been shown, as a bit mask.
++    pub fn take_presented(&mut self) -> u32 {
++        if !self.present_fence {
++            return 0;
++        }
++        self.display_context.take_presented().unwrap_or_else(|e| {
++            error!("take_presented failed: {e}");
++            0
++        })
++    }
++
+     pub fn refresh_displays(&mut self) -> bool {
+         let displays = query_displays(&mut self.display_context, self.displays.len() as u32);
+         if displays == self.displays {
+@@ -1348,6 +1385,8 @@ mod test {
+             displays: Box::new([]),
+             display_context: NoopDisplay,
+             supports_cursor: false,
++            present_fence: false,
++            pending_present: 0,
+             #[cfg(target_os = "macos")]
+             imports: Default::default(),
+         };
+diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
+index 1d1e020..f43ae54 100644
+--- a/src/devices/src/virtio/gpu/worker.rs
++++ b/src/devices/src/virtio/gpu/worker.rs
+@@ -21,6 +21,7 @@ use vm_memory::{GuestAddress, GuestMemoryMmap};
+ 
+ use super::super::descriptor_utils::{Reader, Writer};
+ use super::super::{DeviceQueue, GpuError, Queue as VirtQueue};
++use super::presents::Presents;
+ use super::protocol::{
+     GpuCommand, GpuResponse, VirtioGpuResult, virtio_gpu_ctrl_hdr, virtio_gpu_mem_entry,
+ };
+@@ -32,6 +33,20 @@ use crate::virtio::{DeviceShm, InterruptTransport};
+ use krun_display::DisplayBackend;
+ use krun_display::Rect;
+ 
++struct PresentDescriptor {
++    queue: Arc<Mutex<VirtQueue>>,
++    index: u16,
++    len: u32,
++}
++
++impl PresentDescriptor {
++    fn complete(&self, mem: &GuestMemoryMmap) {
++        if let Err(e) = self.queue.lock().unwrap().add_used(mem, self.index, self.len) {
++            error!("failed to add used elements to the queue: {e:?}");
++        }
++    }
++}
++
+ pub struct Worker<F> {
+     control_evt: EventFd,
+     control_queue: Arc<Mutex<VirtQueue>>,
+@@ -47,6 +62,7 @@ pub struct Worker<F> {
+     display_backend: F,
+     change_fd: Option<OwnedFd>,
+     events: Arc<AtomicU32>,
++    presents: Presents<PresentDescriptor>,
+ }
+ 
+ const EVENT_DISPLAY: u32 = 1; // VIRTIO_GPU_EVENT_DISPLAY
+@@ -90,6 +106,7 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+             display_backend,
+             change_fd,
+             events,
++            presents: Presents::new(),
+         }
+     }
+ 
+@@ -113,6 +130,8 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+             &mut self.display_backend,
+         );
+ 
++        let present_fd = virtio_gpu.presented_fd();
++
+         loop {
+             // SAFETY: the worker owns these event descriptors across the poll.
+             let control = unsafe { BorrowedFd::borrow_raw(self.control_evt.as_raw_fd()) };
+@@ -121,11 +140,20 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+                 PollFd::new(control, PollFlags::POLLIN),
+                 PollFd::new(cursor, PollFlags::POLLIN),
+                 PollFd::new(control, PollFlags::empty()),
++                PollFd::new(control, PollFlags::empty()),
+             ];
+             let mut count = 2;
++            let mut present_index = None;
+             if let Some(fd) = &self.change_fd {
+-                fds[2] = PollFd::new(fd.as_fd(), PollFlags::POLLIN);
+-                count = 3;
++                fds[count] = PollFd::new(fd.as_fd(), PollFlags::POLLIN);
++                count += 1;
++            }
++            if let Some(fd) = present_fd {
++                // SAFETY: the backend owns the descriptor for the context lifetime.
++                let present = unsafe { BorrowedFd::borrow_raw(fd) };
++                fds[count] = PollFd::new(present, PollFlags::POLLIN);
++                present_index = Some(count);
++                count += 1;
+             }
+             match poll(&mut fds[..count], PollTimeout::NONE) {
+                 Ok(_) => {}
+@@ -146,7 +174,10 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+                 return;
+             }
+             let cursor_ready = cursor_revents.contains(PollFlags::POLLIN);
+-            let change_ready = count == 3 && fds[2].any() == Some(true);
++            let change_ready =
++                self.change_fd.is_some() && fds[2].any() == Some(true);
++            let present_ready =
++                present_index.is_some_and(|i| fds[i].any() == Some(true));
+             if change_ready && let Some(fd) = &self.change_fd {
+                 match nix::unistd::read(fd, &mut [0; 256]) {
+                     Ok(0) => self.change_fd = None,
+@@ -164,11 +195,23 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+                 }
+             }
+             let mut used_any = false;
++            if present_ready
++                && let Some(fd) = present_fd
++            {
++                // SAFETY: the backend owns the descriptor for the context lifetime.
++                let fd = unsafe { BorrowedFd::borrow_raw(fd) };
++                match nix::unistd::read(fd, &mut [0; 256]) {
++                    Ok(_) | Err(Errno::EINTR | Errno::EAGAIN) => {}
++                    Err(e) => error!("Failed to read GPU present wake pipe: {e}"),
++                }
++                let shown = virtio_gpu.take_presented();
++                used_any |= self.presents.release(shown, |desc| desc.complete(&self.mem));
++            }
+             if cursor_ready {
+                 if let Err(e) = self.cursor_evt.read() {
+                     error!("Failed to read cursor_evt: {e:?}");
+                 }
+-                used_any = self.process_queue(&mut virtio_gpu, &self.cursor_queue.clone());
++                used_any |= self.process_queue(&mut virtio_gpu, &self.cursor_queue.clone());
+             }
+             if control.contains(PollFlags::POLLIN) {
+                 if let Err(e) = self.control_evt.read() {
+@@ -449,10 +492,12 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+                 let mut gpu_cmd = None;
+                 let mut ctrl_hdr = None;
+                 let mut len = 0;
++                let mut pending_present = 0;
+ 
+                 match GpuCommand::decode(&mut reader) {
+                     Ok((hdr, cmd)) => {
+                         resp = self.process_gpu_command(virtio_gpu, &mem, hdr, cmd, &mut reader);
++                        pending_present = virtio_gpu.take_pending_present();
+                         ctrl_hdr = Some(hdr);
+                         gpu_cmd = Some(cmd);
+                     }
+@@ -468,6 +513,11 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+                 };
+ 
+                 let mut add_to_queue = true;
++                // A flush is done on the host when it returns: unless its frame is
++                // waiting to be shown, its fence is answered at once. Rutabaga has no
++                // timeline for it with only Venus, and would refuse to create one.
++                let answer_now =
++                    pending_present == 0 && matches!(gpu_cmd, Some(GpuCommand::ResourceFlush(_)));
+ 
+                 if writer.available_bytes() != 0 {
+                     let mut fence_id = 0;
+@@ -483,16 +533,20 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+                             ctx_id = ctrl_hdr.ctx_id;
+                             ring_idx = ctrl_hdr.ring_idx;
+ 
+-                            let fence = RutabagaFence {
+-                                flags,
+-                                fence_id,
+-                                ctx_id,
+-                                ring_idx,
+-                            };
+-                            match virtio_gpu.create_fence(fence) {
+-                                Ok(_) => fence_created = true,
+-                                Err(fence_resp) => {
+-                                    debug!("create_fence {fence_id} -> {fence_resp:?}");
++                            // A flush whose frame is not on the screen yet is answered when it
++                            // is, not through rutabaga.
++                            if pending_present == 0 && !answer_now {
++                                let fence = RutabagaFence {
++                                    flags,
++                                    fence_id,
++                                    ctx_id,
++                                    ring_idx,
++                                };
++                                match virtio_gpu.create_fence(fence) {
++                                    Ok(_) => fence_created = true,
++                                    Err(fence_resp) => {
++                                        debug!("create_fence {fence_id} -> {fence_resp:?}");
++                                    }
+                                 }
+                             }
+                         }
+@@ -505,7 +559,9 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+                         Err(e) => debug!("ctrl queue response encode error: {e:?}"),
+                     }
+ 
+-                    if flags & VIRTIO_GPU_FLAG_FENCE != 0 {
++                    if pending_present != 0 && flags & VIRTIO_GPU_FLAG_FENCE != 0 {
++                        add_to_queue = false;
++                    } else if flags & VIRTIO_GPU_FLAG_FENCE != 0 && !answer_now {
+                         let ring = match flags & VIRTIO_GPU_FLAG_INFO_RING_IDX {
+                             0 => VirtioGpuRing::Global,
+                             _ => VirtioGpuRing::ContextSpecific { ctx_id, ring_idx },
+@@ -524,6 +580,15 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+                     }
+                 }
+ 
++                if pending_present != 0 {
++                    let desc = (!add_to_queue).then(|| PresentDescriptor {
++                        queue: control_queue.clone(),
++                        index: head.index,
++                        len,
++                    });
++                    used_any |= self.presents.submit(pending_present, desc, |d| d.complete(&mem));
++                }
++
+                 if add_to_queue {
+                     if let Err(e) = control_queue
+                         .lock()
+diff --git a/src/display/src/lib.rs b/src/display/src/lib.rs
+index 66fba25..40d07ba 100644
+--- a/src/display/src/lib.rs
++++ b/src/display/src/lib.rs
+@@ -136,6 +136,8 @@ ffier::export_bitflags! {
+             const DMABUF_FRAMEBUFFER = 2;
+             /// The backend shows the guest cursor plane itself.
+             const CURSOR = 16;
++            /// The backend reports when a presented frame is on screen.
++            const PRESENT_FENCE = 8;
+         }
+     }
+ }
+@@ -325,6 +327,30 @@ pub trait DisplayContext {
+         let _ = (scanout_id, x, y);
+         Err(DisplayBackendError::MethodNotSupported)
+     }
++
++    /// Presents the DMA-BUF attached to `scanout_id`. Returns true when the
++    /// frame is not on screen yet and will be reported by `take_presented`.
++    #[ffier(index = 13)]
++    fn present_dmabuf_pending(
++        &mut self,
++        scanout_id: u32,
++        damage_area: Option<&Rect>,
++    ) -> Result<bool, DisplayBackendError> {
++        let _ = (scanout_id, damage_area);
++        Err(DisplayBackendError::MethodNotSupported)
++    }
++
++    /// A descriptor that becomes readable when a pending frame is shown, or -1.
++    #[ffier(index = 14)]
++    fn presented_fd(&mut self) -> i32 {
++        -1
++    }
++
++    /// Returns a bit per scanout whose pending frame has been shown.
++    #[ffier(index = 15)]
++    fn take_presented(&mut self) -> Result<u32, DisplayBackendError> {
++        Err(DisplayBackendError::MethodNotSupported)
++    }
+ }
+ 
+ /// The device moves the backend to the thread that drives its context.
