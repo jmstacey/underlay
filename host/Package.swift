@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Underlay",
-    platforms: [.macOS("26.0")],
+    platforms: [.macOS("27.0")],
     targets: [
         // bootstrap_check_in and friends are not visible to Swift.
         .target(name: "CMach"),

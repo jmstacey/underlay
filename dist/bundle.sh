@@ -47,7 +47,7 @@ cat > "$c/Info.plist" <<EOF
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${version:-0.0.0}</string>
     <key>CFBundleVersion</key><string>${version:-0.0.0}</string>
-    <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <key>LSMinimumSystemVersion</key><string>27.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppleEventsUsageDescription</key><string>Allow Linux to play, pause and skip tracks in this app.</string>
@@ -140,11 +140,11 @@ subprocess.run(["install_name_tool", "-add_rpath", "@executable_path/../Framewor
 for base in names.values():
     p = os.path.join(fw, base)
     subprocess.run(["install_name_tool", "-add_rpath", "@loader_path", p], capture_output=True)
-# The app runs on macOS 26, whatever this Mac runs. A library from Homebrew
+# The app runs on macOS 27, whatever this Mac runs. A library from Homebrew
 # is marked for the system it was bottled on; none of them asks more of the
-# system than 26 has, which is checked below, so the mark is lowered.
+# system than 27 has, which is checked below, so the mark is lowered.
 import glob, re
-OLDEST = "26.0"
+OLDEST = "27.0"
 def minos(path):
     out = subprocess.run(["otool", "-l", path], capture_output=True, text=True).stdout
     m = re.search(r"LC_BUILD_VERSION.*?minos (\S+).*?sdk (\S+)", out, re.S)
@@ -157,10 +157,10 @@ for base in names.values():
     if lo and newer(lo):
         subprocess.run(["vtool", "-set-build-version", "macos", OLDEST, sdk, "-replace", "-output", p, p],
                        check=True, capture_output=True)
-# Every function taken from the system has to be one macOS 26 has. With that
+# Every function taken from the system has to be one macOS 27 has. With that
 # release's SDK installed this is checked against it: built on a newer
 # system, a library can find a newer function (pipe2) and then not load.
-sdks = sorted(glob.glob("/Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk"))
+sdks = sorted(glob.glob("/Library/Developer/CommandLineTools/SDKs/MacOSX27*.sdk"))
 if not sdks:
     xc = subprocess.run(["xcrun", "--sdk", "macosx", "--show-sdk-path"], capture_output=True, text=True).stdout.strip()
     ver = subprocess.run(["xcrun", "--sdk", "macosx", "--show-sdk-version"], capture_output=True, text=True).stdout.strip()
@@ -185,7 +185,7 @@ if sdks:
     if bad:
         sys.exit("not in macOS " + OLDEST + ": " + ", ".join(bad))
 else:
-    print("no macOS 26 SDK here: what the libraries ask of the system is not checked")
+    print("no macOS 27 SDK here: what the libraries ask of the system is not checked")
 print("libraries:", " ".join(sorted(names.values())))
 EOF
 
