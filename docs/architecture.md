@@ -292,15 +292,18 @@ disable-while-typing.
 
 Other pointing devices appear as a relative mouse named "Underlay Mouse".
 Underlay uses unaccelerated motion when available, scales it to the
-guest output, and leaves acceleration and scroll direction to Linux.
-The shared absolute device, "Underlay Pointer", positions the cursor at
-desktop switches and follows the Mac pointer inside a window.
+guest output, and leaves acceleration to Linux. In **Behave like the Mac** mode,
+AppKit’s accelerated motion goes to "Underlay Mouse Follows the Mac", which
+uses a flat guest profile to avoid accelerating it twice. The shared absolute
+device, "Underlay Trackpad Follows the Mac", positions the cursor at desktop
+switches and follows the Mac pointer inside a window.
 
 On return to Linux, the overlay initially draws the cursor at the Mac
 hotspot until the compositor reports a move. Motion queued before the
 handoff sample is already included in that position and is ignored.
-Windowed and fallback precise scroll events accumulate one wheel notch per 36 points. Discrete
-mouse wheels keep their original step count.
+Windowed and raw-input fallback precise scroll events accumulate one wheel
+notch per 36 points; Mac-style precise scrolling uses one notch per 12 points.
+Discrete mouse wheels keep their original step count.
 
 The Mac's own cursor is hidden and detached from the mouse while the app
 is in front. When the app loses focus, macOS regains the pointer at the
@@ -550,10 +553,9 @@ requested. Dismissing the prompt leaves the password.
 
 ### Scrolling direction
 
-Linux controls scrolling and acceleration. Older GNOME integrations
-saved the original acceleration profile and speed before overriding them.
-The agent restores each saved value once if the user has left the override
-in place.
+The Mac sends separate trackpad and mouse scroll directions to the guest
+agent. The agent also restores saved GNOME acceleration settings when
+Mac-style input is turned off, if the user has left the override in place.
 
 ## Disk encryption
 
