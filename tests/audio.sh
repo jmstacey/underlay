@@ -12,11 +12,5 @@ git -C "$source_tree" archive "$rev" | tar -xf -
 for patch in "$root"/patches/libkrun/*.patch; do
     git apply "$patch"
 done
-# Two old upstream test modules depend on removed vhost-user and Null
-# backends. Omit only those tests in this disposable source copy.
-d=src/devices/src/virtio/snd
-for file in "$d/stream.rs" "$d/audio_backends.rs"; do
-    grep -qx 'mod tests {' "$file"
-    sed -i '' '/^#\[cfg(test)\]$/,$d' "$file"
-done
 cargo test --locked -p krun-devices --lib --features snd coreaudio::tests
+cargo test --locked -p krun-utils --lib macos::epoll::tests::empty_wait_honors_timeout

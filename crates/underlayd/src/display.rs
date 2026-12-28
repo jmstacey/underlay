@@ -7,7 +7,10 @@
 //! Either way the app is then told which surface is newest, over the
 //! display channel.
 
-use crate::krun::{self, krun_display_blob, krun_display_mode, krun_rect};
+mod backend;
+pub use backend::attach;
+
+use crate::krun::{self, krun_display_blob, krun_rect};
 use crate::mach::{Frame, Sink};
 use crate::pacing::{self, Presents, now_ns};
 use objc2::rc::Retained;
@@ -24,10 +27,10 @@ use objc2_metal::{
     MTLPixelFormat, MTLResourceOptions, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 use std::collections::{HashMap, VecDeque};
-use std::ffi::{c_int, c_void};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::ptr::NonNull;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use underlay_proto::DisplayState;
 use underlay_proto::display::{CURSOR_MAX, RING};
@@ -78,6 +81,8 @@ pub struct Displays {
     states: Mutex<Vec<Port>>,
     wake_rx: OwnedFd,
     wake_tx: OwnedFd,
+    // A v2 GPU reset can recreate the context without restarting the app.
+    generation: AtomicU32,
 }
 
 impl Displays {
@@ -87,6 +92,7 @@ impl Displays {
             states: Mutex::new(states.into_iter().map(Port::new).collect()),
             wake_rx,
             wake_tx,
+            generation: AtomicU32::new(0),
         })
     }
 
@@ -144,20 +150,6 @@ impl Displays {
 
     fn wake(&self) {
         pacing::wake(&self.wake_tx);
-    }
-
-    fn mode(&self, id: u32) -> Option<krun_display_mode> {
-        let states = self.states.lock().unwrap();
-        let s = states.get(id as usize)?.mode;
-        Some(krun_display_mode {
-            enabled: s.enabled as u32,
-            width: s.width,
-            height: s.height,
-            refresh_rate: s.refresh_hz,
-            width_mm: s.width_mm,
-            height_mm: s.height_mm,
-            reserved: 0,
-        })
     }
 }
 
@@ -349,11 +341,10 @@ pub struct Display {
     presents: Option<&'static Presents>,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn objc2_metal::MTLCommandQueue>>,
-    sink: Option<Sink>,
+    sink: Option<Arc<Sink>>,
     scanouts: Vec<Option<Scanout>>,
     /// Textures over guest memory, by virtio-gpu resource id.
     blobs: HashMap<u32, (krun_display_blob, Texture)>,
-    generation: u32,
     /// Built when a scanout first comes in RGBA order.
     convert: Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
 }
@@ -411,7 +402,7 @@ impl Display {
     pub fn new(
         displays: &'static Displays,
         presents: Option<&'static Presents>,
-        sink: Option<Sink>,
+        sink: Option<Arc<Sink>>,
     ) -> anyhow::Result<Display> {
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| anyhow::anyhow!("no Metal device"))?;
         let queue = device
@@ -426,7 +417,6 @@ impl Display {
             sink,
             scanouts: Vec::new(),
             blobs: HashMap::new(),
-            generation: 0,
             convert: None,
         })
     }
@@ -490,8 +480,7 @@ impl Display {
                 seq: 0,
             });
         }
-        self.generation += 1;
-        let generation = self.generation;
+        let generation = self.displays.generation.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(p) = self.presents {
             p.reset(id, Some(generation));
         }
@@ -623,6 +612,17 @@ impl Display {
         // SAFETY: locking a surface we own; no seed wanted.
         unsafe { surface.lock(IOSurfaceLockOptions::empty(), std::ptr::null_mut()) };
         Ok((surface.base_address().as_ptr().cast(), surface.bytes_per_row() * height as usize))
+    }
+
+    fn release_frame(&mut self, id: u32) {
+        let Ok(s) = self.scanout(id) else { return };
+        if let Some(index) = s.writing.take() {
+            let surface = &s.ring[index].surface;
+            if surface.bytes_per_row() == s.width as usize * 4 {
+                // SAFETY: alloc_frame locked this surface, not the scratch buffer.
+                unsafe { surface.unlock(IOSurfaceLockOptions::empty(), std::ptr::null_mut()) };
+            }
+        }
     }
 
     fn present_frame(&mut self, id: u32) -> Result<(), i32> {
@@ -867,151 +867,6 @@ impl Display {
         }
     }
 
-    /// The backend description to give `krun_set_display_backend`. `self`
-    /// must outlive the VM.
-    pub fn backend(&'static mut self) -> krun::krun_display_backend {
-        krun::krun_display_backend {
-            features: krun::DISPLAY_FEATURE_BASIC_FRAMEBUFFER
-                | krun::DISPLAY_FEATURE_BLOB_SCANOUT
-                | krun::DISPLAY_FEATURE_HOTPLUG
-                | krun::DISPLAY_FEATURE_CURSOR
-                | if self.presents.is_some() {
-                    krun::DISPLAY_FEATURE_PRESENT_FENCE
-                } else {
-                    0
-                },
-            create_userdata: self as *mut Display as *const c_void,
-            create: Some(create),
-            vtable: krun::krun_display_vtable {
-                destroy: None,
-                disable_scanout: Some(disable_scanout),
-                configure_scanout: Some(configure_scanout),
-                alloc_frame: Some(alloc_frame),
-                present_frame: Some(present_frame),
-                present_blob: Some(present_blob),
-                release_blob: Some(release_blob),
-                get_change_fd: Some(get_change_fd),
-                query_display: Some(query_display),
-                get_present_fd: Some(get_present_fd),
-                take_presented: Some(take_presented),
-                set_cursor: Some(set_cursor),
-                move_cursor: Some(move_cursor),
-            },
-        }
-    }
-}
-
-fn status(r: Result<(), i32>) -> i32 {
-    r.err().unwrap_or(0)
-}
-
-unsafe fn display<'a>(instance: *mut c_void) -> &'a mut Display {
-    // SAFETY: the instance is the `&'static mut Display` from `backend`, and
-    // libkrun calls the backend from its GPU worker thread only.
-    unsafe { &mut *(instance as *mut Display) }
-}
-
-unsafe extern "C" fn create(instance: *mut *mut c_void, userdata: *const c_void, _: *const c_void) -> i32 {
-    // SAFETY: libkrun passes a valid out pointer.
-    unsafe { *instance = userdata as *mut c_void };
-    0
-}
-
-unsafe extern "C" fn configure_scanout(
-    instance: *mut c_void,
-    id: u32,
-    _display_width: u32,
-    _display_height: u32,
-    width: u32,
-    height: u32,
-    format: u32,
-) -> i32 {
-    objc2::rc::autoreleasepool(|_| status(unsafe { display(instance) }.configure(id, width, height, format)))
-}
-
-unsafe extern "C" fn disable_scanout(instance: *mut c_void, id: u32) -> i32 {
-    status(unsafe { display(instance) }.disable(id))
-}
-
-unsafe extern "C" fn alloc_frame(instance: *mut c_void, id: u32, buffer: *mut *mut u8, size: *mut usize) -> i32 {
-    match unsafe { display(instance) }.alloc_frame(id) {
-        Ok((p, n)) => {
-            // SAFETY: libkrun passes valid out pointers.
-            unsafe {
-                *buffer = p;
-                *size = n;
-            }
-            // The frame id is ignored by `present_frame`: one frame per
-            // scanout is in flight at a time.
-            0
-        }
-        Err(e) => e,
-    }
-}
-
-unsafe extern "C" fn present_frame(instance: *mut c_void, id: u32, _frame: u32, _damage: *const krun_rect) -> i32 {
-    status(unsafe { display(instance) }.present_frame(id))
-}
-
-unsafe extern "C" fn present_blob(
-    instance: *mut c_void,
-    id: u32,
-    blob: *const krun_display_blob,
-    damage: *const krun_rect,
-) -> i32 {
-    // SAFETY: libkrun passes a valid blob description, and a damage
-    // rectangle or null.
-    let (blob, damage) = unsafe { (&*blob, damage.as_ref()) };
-    objc2::rc::autoreleasepool(|_| match unsafe { display(instance) }.present_blob(id, blob, damage) {
-        Ok(true) => krun::DISPLAY_PRESENT_PENDING,
-        Ok(false) => 0,
-        Err(e) => e,
-    })
-}
-
-unsafe extern "C" fn release_blob(instance: *mut c_void, resource_id: u32) -> i32 {
-    unsafe { display(instance) }.blobs.remove(&resource_id);
-    0
-}
-
-unsafe extern "C" fn get_change_fd(instance: *mut c_void) -> c_int {
-    unsafe { display(instance) }.displays.wake_rx.as_raw_fd()
-}
-
-unsafe extern "C" fn query_display(instance: *mut c_void, id: u32, mode: *mut krun_display_mode) -> i32 {
-    match unsafe { display(instance) }.displays.mode(id) {
-        Some(m) => {
-            // SAFETY: libkrun passes a valid out pointer.
-            unsafe { *mode = m };
-            0
-        }
-        None => krun::DISPLAY_ERR_INVALID_SCANOUT_ID,
-    }
-}
-
-unsafe extern "C" fn get_present_fd(instance: *mut c_void) -> c_int {
-    match unsafe { display(instance) }.presents {
-        Some(p) => p.fd(),
-        None => krun::DISPLAY_ERR_METHOD_UNSUPPORTED,
-    }
-}
-
-unsafe extern "C" fn take_presented(instance: *mut c_void, scanouts: *mut u32) -> i32 {
-    let shown = unsafe { display(instance) }.presents.map_or(0, |p| p.take());
-    // SAFETY: libkrun passes a valid out pointer.
-    unsafe { *scanouts = shown };
-    0
-}
-
-unsafe extern "C" fn set_cursor(instance: *mut c_void, id: u32, cursor: *const krun::krun_display_cursor) -> i32 {
-    // SAFETY: libkrun passes NULL or a cursor valid for the call.
-    status(unsafe { display(instance) }.set_cursor(id, unsafe { cursor.as_ref() }))
-}
-
-unsafe extern "C" fn move_cursor(instance: *mut c_void, id: u32, x: u32, y: u32) -> i32 {
-    // SAFETY: as in `display`.
-    unsafe { display(instance) }.move_cursor(id, x, y);
-    0
 }
 
 #[test]

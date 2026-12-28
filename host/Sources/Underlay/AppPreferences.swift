@@ -5,6 +5,7 @@ import SwiftUI
 final class AppPreferences: ObservableObject {
     private let d = UserDefaults.standard
     var onPrefs: () -> Void = {}
+    var onHUD: () -> Void = {}
     var diagnostics: () -> Diagnostics? = { nil }
     var onLogs: () -> Void = {}
     var onDisplays: () -> Void = {}
@@ -20,6 +21,8 @@ final class AppPreferences: ObservableObject {
     @Published var commandStatus = Bundled.terminal.status
     @Published var commandFailure: String?
     @Published var followTimeZone: Bool { didSet { d.set(followTimeZone, forKey: "followTimeZone"); onPrefs() } }
+    @Published var edgeBar: Bool { didSet { d.set(edgeBar, forKey: "edgeBar") } }
+    @Published var hud: Bool { didSet { d.set(hud, forKey: "hud"); onHUD() } }
     @Published var macStylePointers = Config.macStylePointers { didSet { Config.macStylePointers = macStylePointers; onPrefs() } }
     @Published var naturalTrackpad = Config.naturalTrackpad { didSet { Config.naturalTrackpad = naturalTrackpad; onPrefs() } }
     @Published var naturalMouse = Config.naturalMouse { didSet { Config.naturalMouse = naturalMouse; onPrefs() } }
@@ -44,6 +47,8 @@ final class AppPreferences: ObservableObject {
         forwardPorts = Config.forwardPorts
         openOnMac = Config.openOnMac
         followTimeZone = flag("followTimeZone", true)
+        hud = d.bool(forKey: "hud")
+        edgeBar = flag("edgeBar", true)
         startAtLogin = Config.startAtLogin
     }
 
@@ -61,6 +66,8 @@ final class AppPreferences: ObservableObject {
     func refresh() {
         let all = Screens.connected(defaults: true)
         if !ConnectedDisplay.same(all, defaultDisplays) { defaultDisplays = all }
+        let h = d.bool(forKey: "hud")
+        if h != hud { hud = h }
     }
 
     func refreshCommand() {
@@ -117,7 +124,7 @@ struct IntegrationsTab: View {
                 Toggle("Mac to Linux", isOn: $model.clipToLinux)
                 Toggle("Linux to Mac", isOn: $model.clipToMac)
             }
-            SettingsGroup {
+            SettingsGroup("Network") {
                 Toggle(isOn: $model.forwardPorts) {
                     Text("Forward Linux ports to localhost")
                     Text("Applies to ports 1024 and above on the shared network.")
@@ -195,21 +202,17 @@ struct TerminalCommandRow: View {
 }
 
 struct GeneralTab: View {
-    @ObservedObject private var touch = Touch.shared
     @State private var report: Diagnostics?
     @ObservedObject var model: AppPreferences
 
     var body: some View {
         SettingsPage {
-            SettingsGroup {
+            SettingsGroup("On this Mac") {
                 Toggle("Open Underlay at login", isOn: $model.startAtLogin)
+                Toggle("Show the toolbar in full screen", isOn: $model.edgeBar)
+            }
+            SettingsGroup("All machines") {
                 Toggle("Use the Mac’s time zone", isOn: $model.followTimeZone)
-                Toggle(isOn: $touch.enabled) {
-                    Text("Use Touch ID in Linux")
-                    Text(touch.available ? "Unlock the screen and approve administrator requests."
-                                         : "Set up Touch ID on this Mac first.")
-                }.disabled(!touch.available && !touch.enabled)
-                if !model.access.keys { ShortcutAccess() }
                 Toggle(isOn: $model.previews) {
                     Text("Show screen previews in the library")
                     Text("Turning this off removes saved previews for all machines.")
@@ -224,9 +227,12 @@ struct GeneralTab: View {
                 Toggle("Natural scrolling with a mouse", isOn: $model.naturalMouse)
             }
             if Bundled.isBundle {
-                SettingsGroup { TerminalCommandRow(model: model) }
+                SettingsGroup("Terminal") {
+                    TerminalCommandRow(model: model)
+                }
             }
             SettingsGroup("Diagnostics") {
+                Toggle("Show frame statistics", isOn: $model.hud)
                 LabeledContent("Diagnostic report") {
                     Button("Review") { report = model.diagnostics() }
                 }

@@ -1,7 +1,8 @@
 import AVFoundation
 import SwiftUI
 
-/// Device permissions belong to the app. Camera sharing is per installation.
+/// A grant allows Underlay to use a device. Sharing the camera still
+/// requires a separate action in the running machine.
 struct RequiredAccess: Equatable {
     let keys: Bool
     let microphone: AVAuthorizationStatus
@@ -14,19 +15,16 @@ struct RequiredAccess: Equatable {
 
     var granted: Bool { keys && microphone == .authorized && camera == .authorized }
 
-}
-
-struct ShortcutAccess: View {
-    var body: some View {
-        HStack {
-            Note("Allow Accessibility to send system shortcuts to Linux.")
-            Spacer()
-            AccessAction(item: .accessibility, status: .notDetermined, refresh: {})
+    func status(_ item: Permissions.Privacy) -> AVAuthorizationStatus {
+        switch item {
+        case .accessibility: keys ? .authorized : .notDetermined
+        case .microphone: microphone
+        case .camera: camera
         }
     }
 }
 
-struct AccessAction: View {
+private struct AccessAction: View {
     let item: Permissions.Privacy
     let status: AVAuthorizationStatus
     let refresh: () -> Void
@@ -60,6 +58,54 @@ struct AccessAction: View {
         default:
             Button("Open System Settings") { Permissions.openPrivacySettings(item) }
                 .accessibilityLabel("Open \(item.rawValue) in System Settings")
+        }
+    }
+}
+
+extension Permissions.Privacy {
+    var detail: String {
+        switch self {
+        case .accessibility: "Send shortcuts like ⌘Tab and ⌘Space to Linux."
+        case .microphone: "Let Linux apps use the Mac’s microphone."
+        case .camera: "Camera access stays off until you enable it in Sharing."
+        }
+    }
+}
+
+struct PermissionsTab: View {
+    @ObservedObject private var touch = Touch.shared
+    @ObservedObject var model: AppPreferences
+    let machineName: String?
+    let openSharing: () -> Void
+
+    var body: some View {
+        SettingsPage {
+            SettingsGroup("macOS access", note: model.access.granted ? nil :
+                "You can create and import machines without granting access. Allow the features you want to use.") {
+                ForEach(Permissions.Privacy.allCases, id: \.self) { item in
+                    LabeledContent {
+                        AccessAction(item: item, status: model.access.status(item), refresh: model.refreshPermissions)
+                    } label: {
+                        Text(item.rawValue)
+                        Text(item.detail)
+                    }
+                }
+            }
+            SettingsGroup("Authentication") {
+                Toggle(isOn: $touch.enabled) {
+                    Text("Use Touch ID in Linux")
+                    Text(touch.available
+                         ? "Unlock the screen and approve administrator requests."
+                         : "Set up Touch ID on this Mac first.")
+                }
+                .disabled(!touch.available && !touch.enabled)
+            }
+            if let machineName {
+                Button(action: openSharing) {
+                    Label("Sharing for \(machineName)", systemImage: "folder")
+                }
+                .ubutton(.secondary, .small)
+            }
         }
     }
 }

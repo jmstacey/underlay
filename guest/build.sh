@@ -66,7 +66,23 @@ kernel() {
         return
     fi
     setup
+    if [[ ${UNDERLAY_CACHE:-} == 1 ]]; then
+        pacman -S --noconfirm --needed ccache
+        mkdir -p /out/ccache
+        chown -R alarm: /out/ccache
+        # Keep the wrappers outside the checkout and package tree.
+        mkdir /build/compilers
+        for compiler in gcc g++ cc c++; do
+            ln -s /usr/bin/ccache "/build/compilers/$compiler"
+        done
+        export PATH="/build/compilers:$PATH" CCACHE_DIR=/out/ccache
+        export CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=1G
+        runuser -u alarm -- ccache --zero-stats
+    fi
     (cd /build/guest/kernel && runuser -u alarm -- makepkg --noconfirm)
+    if [[ ${UNDERLAY_CACHE:-} == 1 ]]; then
+        runuser -u alarm -- ccache --show-stats
+    fi
     cp /build/guest/kernel/linux-underlay-*.pkg.tar.* /out/kernel/
 }
 
@@ -76,7 +92,16 @@ packages() {
     headers=${k/linux-underlay-/linux-underlay-headers-}
     [[ -f $headers ]] || { echo "missing $headers" >&2; exit 1; }
     setup
+    if [[ ${UNDERLAY_CACHE:-} == 1 ]]; then
+        export UNDERLAY_AGENT_TARGET=/out/agent-target CARGO_INCREMENTAL=1
+        export CARGO_HOME="$UNDERLAY_AGENT_TARGET/cargo-home"
+        mkdir -p "$UNDERLAY_AGENT_TARGET"
+        chown -R alarm: "$UNDERLAY_AGENT_TARGET"
+    fi
     (cd /build/guest/underlay-agent && runuser -u alarm -- makepkg --noconfirm)
+    if [[ ${UNDERLAY_CACHE:-} == 1 ]]; then
+        unset UNDERLAY_AGENT_TARGET CARGO_INCREMENTAL CARGO_HOME
+    fi
     # Files only: what it depends on is for the guest to have, not the builder.
     (cd /build/guest/underlay-guest && runuser -u alarm -- makepkg --noconfirm --nodeps)
     # Build against the exact kernel that will be shipped. Extract its

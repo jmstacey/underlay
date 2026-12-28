@@ -7,6 +7,7 @@ combines them.
 ## Contents
 
 - [Prerequisites](#prerequisites)
+- [Iterating on the app](#iterating-on-the-app)
 - [Host components](#host-components)
 - [Running a development build](#running-a-development-build)
 - [Guest packages](#guest-packages)
@@ -20,7 +21,7 @@ combines them.
 
 On the Mac:
 
-- Apple silicon and macOS 26 or later
+- Apple silicon and macOS 27 or later
 - Xcode's command-line tools
 - Rust
 - Go
@@ -30,6 +31,45 @@ On the Mac:
 
 For the guest kernel and packages, use an arm64 Linux machine with
 Docker and GnuPG. The build runs inside an Arch Linux ARM container.
+On an Apple silicon Mac, `make` can run the same container jobs using
+Docker's Linux VM.
+
+## Iterating on the app
+
+Choose a [local signing identity](#a-development-app-with-a-stable-identity)
+once, then run `make` after each edit.
+
+```sh
+security find-identity -p codesigning
+export SIGN_IDENTITY="YOUR_CERTIFICATE_SHA1"
+make
+open target/underlay-dev.app
+```
+
+The development app uses its own preferences, disk keys and machine
+library. Keep the same signing identity and app path across rebuilds so
+macOS can remember permissions. Both `make` and `make host-only` require
+this identity in development mode.
+
+On the first build, start Docker and install GnuPG (`brew install gnupg`)
+for the guest build. The initial kernel build can take several hours.
+Subsequent builds reuse matching packages in `target/guest-builds/`.
+When an input changes, ccache and Cargo can still reuse compiler work.
+Host builds use the same incremental build scripts described below.
+
+To skip Docker, put the [guest artifacts](#guest-packages) in
+`target/guest/` or run `make GUEST_DIR=/path/to/guest`. The directory must
+include all four packages, the kernel, both images and `SHA256SUMS`.
+The build checks these files every time. Update supplied artifacts
+yourself when their sources change.
+
+- `make host-only` verifies `target/underlay-dev-host.app` without building
+  a guest. Supply the kernel, disk, kit and network socket as in the
+  [standalone run](#running-a-development-build).
+- `make vendor` builds just the native dependencies.
+- `make BUILD_MODE=release` builds `target/Underlay.app` with release
+  compiler settings and the **production machine library**. It uses
+  `SIGN_IDENTITY` if set, otherwise it signs ad hoc.
 
 ## Host components
 
@@ -212,19 +252,36 @@ from the repository alone:
 
 1. On Linux (arm64), `guest/build.sh` builds the kernel, the guest
    packages and both initramfs images in Arch Linux ARM containers. The
-   kernel and header packages are cached until `guest/kernel` changes.
-2. On macOS 26, the oldest release the app runs on, the workflow builds
+   kernel and header packages share a cache keyed by the kernel recipe,
+   the build script and the Arch Linux ARM signing key.
+2. On macOS 27, the oldest release the app runs on, the workflow builds
    the libraries, `underlayd` and the app, bundles them with the Linux
    parts and makes `Underlay.dmg`. It then checks that every library in
    the image loads and that nothing in it requires a newer macOS.
 
-Changes to host inputs on `main` run the Mac build and tests without
-starting a Linux build or importing the release certificate. A release
-tag can reuse the resulting caches. Swift executables, native libraries
-and Rust helpers are saved separately as soon as each build succeeds.
-Only exact matches skip compilation. On a partial Rust match Cargo
-rechecks dependencies. Packaging, release signing and image verification
-run on every release.
+Pushes to `main` populate caches that release tags can read. A tag cannot
+reuse another tag's cache. When a release changes the kernel, wait for
+the Linux build on `main` to finish before pushing the tag. A missing or
+evicted cache is safe and triggers a build from source.
+
+- Changes to Linux inputs run the kernel and guest jobs. A kernel cache
+  hit skips the kernel container entirely. Otherwise ccache checks each
+  compilation against the compiler and inputs. Guest packages depend on
+  the resulting kernel and headers, guest sources and Cargo inputs. Cargo
+  can reuse the guest agent's dependency and incremental build directories.
+- `host.yml` builds the Mac host and runs tests when host inputs change.
+  SwiftPM keeps separate build databases for the app and tests, scoped by
+  workspace path, SDK, toolchain, package manifest and embedded plist.
+  On a fresh checkout, only byte-identical inputs at the same path regain
+  their previous timestamps. The native Swift driver supports optimized
+  per-file compilation. Other drivers can rebuild whole modules.
+- The Mac build caches Rust incremental outputs, the installed vendor
+  libraries and separate compiler caches for C/C++, Go and libkrun.
+  Only exact matches can skip a build. On partial matches the build tools
+  check which files need recompiling.
+
+Push builds on `main` do not import the release certificate. Packaging,
+signing and disk image verification run on every release.
 
 To release, set the version in `Cargo.toml`, push, and push a tag:
 
@@ -281,6 +338,7 @@ swift test --package-path host
 bash guest/tests/firstboot.sh
 bash guest/tests/kit.sh
 bash guest/tests/mount-shares.sh
+bash tests/build-guest.sh
 ```
 
 With the local vendor builds and a standalone app, run the driver and

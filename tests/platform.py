@@ -24,8 +24,8 @@ def frame(kind, payload=b""):
     return struct.pack("<IHH", len(payload), kind, 0) + payload
 
 
-def display(slot, width, height, hz, enabled=True):
-    return frame(5, struct.pack("<IIIIIHH", slot, enabled, width, height, hz, 510, 290))
+def display(slot, width, height, hz, enabled=True, physical_size=(510, 290)):
+    return frame(5, struct.pack("<IIIIIHH", slot, enabled, width, height, hz, *physical_size))
 
 
 def bridge(topic, *fields):

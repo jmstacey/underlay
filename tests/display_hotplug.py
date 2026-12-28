@@ -77,3 +77,27 @@ def check_hotplug(conn, guest, display):
     expect(None, b)
     conn.sendall(display(0, *a))
     expect(a, b)
+
+    # A same-mode monitor replacement must raise a guest DRM event without a
+    # forced detect. Only read EDID after observing the event.
+    guest("""systemd-run --quiet --collect --unit=underlay-test-drm /bin/sh -c '
+        exec stdbuf -oL udevadm monitor --kernel --property --subsystem-match=drm >/run/underlay-test-drm.log'
+        for i in $(seq 50); do
+            grep -qs "^monitor will print" /run/underlay-test-drm.log && exit 0
+            sleep 0.05
+        done
+        exit 1""")
+    try:
+        conn.sendall(display(0, *a, physical_size=(610, 340)))
+        guest("""for i in $(seq 50); do
+            grep -qx 'HOTPLUG=1' /run/underlay-test-drm.log && exit 0
+            sleep 0.05
+        done
+        exit 1""")
+        expect(a, b)
+        edid = bytes.fromhex(guest("od -An -v -tx1 /sys/class/drm/card*-Virtual-1/edid").stdout)
+        if edid[21:23] != bytes((61, 34)):
+            raise RuntimeError(f"Wrong physical size in EDID: {list(edid[21:23])}")
+        print("Physical-size-only replacement triggered DRM hotplug and updated EDID", flush=True)
+    finally:
+        guest("systemctl stop underlay-test-drm; rm -f /run/underlay-test-drm.log")

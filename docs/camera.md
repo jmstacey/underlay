@@ -1,9 +1,9 @@
 # Camera sharing
 
-Open **Configure → Sharing** and turn on **Share the built-in camera**.
+Open a machine's **Sharing** tab and turn on **Share the built-in camera**.
 You can do this while the machine is off. Choose **Underlay Camera** in
-Linux. If macOS denies access, choose **Open System Settings** on the
-camera row, grant access and turn on sharing. Microphone permission applies to all machines.
+Linux. Use **Permissions** above the switch to restore macOS access if
+needed. Microphone permission applies to all machines.
 
 Camera sharing starts off for each machine, including copies. The Mac
 remembers your choice across restarts. Any process with access to the

@@ -1,0 +1,352 @@
+From d040f9e57fb12346888f8abb4a3e75b168f81ae8 Mon Sep 17 00:00:00 2001
+From: Underlay <underlay@localhost>
+Date: Sun, 27 Dec 2026 18:48:58 -0700
+Subject: [PATCH] virtio-gpu: notify the guest of display changes
+
+Port Underlay patches 0005 by seg6 and 0019 to the v2 GPU. Use a wake pipe with the existing display context and EDID writer rather than extending their vtables. Compare full DisplayInfo values so refresh and physical dimensions also trigger a config interrupt.
+---
+ bindings/libkrun-via-cdylib/ffier-krun.json | 21 ++++++++
+ include/libkrun.h                           |  8 ++++
+ src/devices/src/virtio/gpu/device.rs        | 40 +++++++++++++++-
+ src/devices/src/virtio/gpu/virtio_gpu.rs    |  9 ++++
+ src/devices/src/virtio/gpu/worker.rs        | 53 ++++++++++++++++++++-
+ src/libkrun/src/api/device_builders.rs      | 14 +++++-
+ 6 files changed, 142 insertions(+), 3 deletions(-)
+
+diff --git a/bindings/libkrun-via-cdylib/ffier-krun.json b/bindings/libkrun-via-cdylib/ffier-krun.json
+index 80ecab9..8d821bd 100644
+--- a/bindings/libkrun-via-cdylib/ffier-krun.json
++++ b/bindings/libkrun-via-cdylib/ffier-krun.json
+@@ -3434,6 +3434,27 @@
+           },
+           "ffi_name": "krun_gpu_device_set_display_backend"
+         },
++        {
++          "name": "set_display_change_fd",
++          "doc": [
++            " Take ownership of a readable wake pipe for display changes. The GPU reads",
++            " and discards wake bytes, then queries each display via its context.",
++            " Pass `None` to disable display-change notifications."
++          ],
++          "receiver": "mut",
++          "params": [
++            {
++              "name": "fd",
++              "param_kind": "regular",
++              "type": "OwnedFd",
++              "optional": true
++            }
++          ],
++          "ret": {
++            "return_kind": "void"
++          },
++          "ffi_name": "krun_gpu_device_set_display_change_fd"
++        },
+         {
+           "name": "share_cross_domain_fds",
+           "doc": [
+diff --git a/include/libkrun.h b/include/libkrun.h
+index 6f2fb98..7293c2c 100644
+--- a/include/libkrun.h
++++ b/include/libkrun.h
+@@ -1269,6 +1269,14 @@ typedef KrunGpuDevice (*krun_gpu_device_new_fn)(uint64_t capsets, KrunError* err
+ void krun_gpu_device_set_display_backend(KrunGpuDevice handle, KrunDisplayBackend backend /* owned callback; valid until release; Send; value bounds: 'static */);
+ typedef void (*krun_gpu_device_set_display_backend_fn)(KrunGpuDevice handle, KrunDisplayBackend backend /* owned callback; valid until release; Send; value bounds: 'static */);
+ 
++/**
++ * Take ownership of a readable wake pipe for display changes. The GPU reads
++ * and discards wake bytes, then queries each display via its context.
++ * Pass `None` to disable display-change notifications.
++ */
++void krun_gpu_device_set_display_change_fd(KrunGpuDevice handle, int fd /* ownership moves to the callee, also on failure */);
++typedef void (*krun_gpu_device_set_display_change_fd_fn)(KrunGpuDevice handle, int fd /* ownership moves to the callee, also on failure */);
++
+ #if ((defined(__linux__) && !defined(__ANDROID__)) && !((defined(KRUN_CFG_FEATURE_TEE) || defined(KRUN_CFG_FEATURE_AWS_NITRO))))
+ /**
+  * Let `fs` hand guest-exported host file descriptors to this GPU backend.
+diff --git a/src/devices/src/virtio/gpu/device.rs b/src/devices/src/virtio/gpu/device.rs
+index 373fdbf..6bb431c 100644
+--- a/src/devices/src/virtio/gpu/device.rs
++++ b/src/devices/src/virtio/gpu/device.rs
+@@ -1,6 +1,8 @@
+ use std::io::Write;
+ use std::mem::size_of;
++use std::os::fd::OwnedFd;
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, Ordering};
+ 
+ #[cfg(target_os = "macos")]
+ use crossbeam_channel::Sender;
+@@ -47,6 +49,8 @@ pub struct Gpu<F> {
+     num_scanouts: u32,
+     display_backend: Option<F>,
+     blob_alignment: u32,
++    change_fd: Option<OwnedFd>,
++    events: Arc<AtomicU32>,
+ }
+ 
+ impl<F: DisplayBackend + 'static> Gpu<F> {
+@@ -71,6 +75,8 @@ impl<F: DisplayBackend + 'static> Gpu<F> {
+             // Blobs are mapped into the guest in host pages, which can be
+             // larger than the guest's (16 KiB on Apple silicon).
+             blob_alignment: unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u32,
++            change_fd: None,
++            events: Arc::new(AtomicU32::new(0)),
+         })
+     }
+ 
+@@ -89,6 +95,10 @@ impl<F: DisplayBackend + 'static> Gpu<F> {
+         self.shm_region = Some(mapping.into());
+     }
+ 
++    pub fn set_display_change_fd(&mut self, fd: Option<OwnedFd>) {
++        self.change_fd = fd;
++    }
++
+     pub fn set_export_table(&mut self, export_table: ExportTable) {
+         self.export_table = Some(export_table);
+     }
+@@ -180,7 +190,7 @@ impl<F: DisplayBackend + 'static> VirtioDevice for Gpu<F> {
+ 
+     fn read_config(&self, offset: u64, mut data: &mut [u8]) {
+         let config = virtio_gpu_config {
+-            events_read: 0,
++            events_read: self.events.load(Ordering::Acquire),
+             events_clear: 0,
+             num_scanouts: self.num_scanouts,
+             num_capsets: self.num_capsets,
+@@ -201,6 +211,10 @@ impl<F: DisplayBackend + 'static> VirtioDevice for Gpu<F> {
+     }
+ 
+     fn write_config(&mut self, offset: u64, data: &[u8]) {
++        if offset == 4 && let Ok(clear) = data.try_into() {
++            self.events.fetch_and(!u32::from_le_bytes(clear), Ordering::AcqRel);
++            return;
++        }
+         warn!(
+             "gpu: guest driver attempted to write device config (offset={:x}, len={:x})",
+             offset,
+@@ -245,6 +259,8 @@ impl<F: DisplayBackend + 'static> VirtioDevice for Gpu<F> {
+             self.display_backend
+                 .take()
+                 .ok_or(ActivateError::BadActivate)?,
++            self.change_fd.take(),
++            self.events.clone(),
+         );
+         worker.run(backend_config);
+ 
+@@ -268,6 +284,28 @@ mod tests {
+     use super::*;
+     use crate::display::NoopDisplayBackend;
+ 
++    #[test]
++    fn display_event_read_and_clear() {
++        let mut gpu = Gpu::new(
++            GpuBackendConfig::default(),
++            0,
++            NoopDisplayBackend,
++            #[cfg(target_os = "macos")]
++            crossbeam_channel::unbounded().0,
++        )
++        .unwrap();
++        // Only bits written to events_clear are cleared.
++        gpu.events.store(0b11, Ordering::Release);
++        let mut read = [0u8; 4];
++        gpu.read_config(0, &mut read);
++        assert_eq!(u32::from_le_bytes(read), 0b11);
++        gpu.write_config(4, &1u32.to_le_bytes());
++        gpu.read_config(0, &mut read);
++        assert_eq!(u32::from_le_bytes(read), 0b10);
++        gpu.read_config(4, &mut read);
++        assert_eq!(u32::from_le_bytes(read), 0);
++    }
++
+     #[test]
+     fn blob_alignment_offered() {
+         let gpu = Gpu::new(
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index 7559a00..57b468b 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -689,6 +689,15 @@ impl<B: DisplayContext> VirtioGpu<B> {
+         Ok(OkNoData)
+     }
+ 
++    pub fn refresh_displays(&mut self) -> bool {
++        let displays = query_displays(&mut self.display_context, self.displays.len() as u32);
++        if displays == self.displays {
++            return false;
++        }
++        self.displays = displays;
++        true
++    }
++
+     pub fn display_info(&self) -> VirtioGpuResult {
+         let display_info = self
+             .displays
+diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
+index 952f439..672776f 100644
+--- a/src/devices/src/virtio/gpu/worker.rs
++++ b/src/devices/src/virtio/gpu/worker.rs
+@@ -1,9 +1,12 @@
+ use std::io::Read;
+-use std::os::fd::{AsRawFd, BorrowedFd};
++use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
++use std::sync::atomic::{AtomicU32, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::thread;
+ 
++use nix::errno::Errno;
+ use nix::fcntl::{FcntlArg, OFlag, fcntl};
++use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+ use utils::eventfd::EventFd;
+ 
+ #[cfg(target_os = "macos")]
+@@ -40,8 +43,12 @@ pub struct Worker<F> {
+     export_table: Option<ExportTable>,
+     num_scanouts: u32,
+     display_backend: F,
++    change_fd: Option<OwnedFd>,
++    events: Arc<AtomicU32>,
+ }
+ 
++const EVENT_DISPLAY: u32 = 1; // VIRTIO_GPU_EVENT_DISPLAY
++
+ impl<F: DisplayBackend + 'static> Worker<F> {
+     #[allow(clippy::too_many_arguments)]
+     pub fn new(
+@@ -53,6 +60,8 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+         export_table: Option<ExportTable>,
+         num_scanouts: u32,
+         display_backend: F,
++        change_fd: Option<OwnedFd>,
++        events: Arc<AtomicU32>,
+     ) -> Self {
+         // Clone the eventfd so we have our own file description, then set it to blocking mode.
+         let control_evt = control_q.event.try_clone().unwrap();
+@@ -73,6 +82,8 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+             export_table,
+             num_scanouts,
+             display_backend,
++            change_fd,
++            events,
+         }
+     }
+ 
+@@ -97,6 +108,46 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+         );
+ 
+         loop {
++            if let Some(fd) = &self.change_fd {
++                // SAFETY: the worker owns control_evt across the poll.
++                let control = unsafe { BorrowedFd::borrow_raw(self.control_evt.as_raw_fd()) };
++                let mut fds = [
++                    PollFd::new(control, PollFlags::POLLIN),
++                    PollFd::new(fd.as_fd(), PollFlags::POLLIN),
++                ];
++                match poll(&mut fds, PollTimeout::NONE) {
++                    Ok(_) => {}
++                    Err(Errno::EINTR) => continue,
++                    Err(e) => {
++                        error!("Failed to wait for GPU events: {e}");
++                        return;
++                    }
++                }
++                let control = fds[0].revents().unwrap_or_else(PollFlags::empty);
++                if control.intersects(PollFlags::POLLERR | PollFlags::POLLHUP | PollFlags::POLLNVAL) {
++                    error!("GPU control event closed: {control:?}");
++                    return;
++                }
++                if fds[1].any() == Some(true) {
++                    match nix::unistd::read(fd, &mut [0; 256]) {
++                        Ok(0) => self.change_fd = None,
++                        Ok(_) => {
++                            if virtio_gpu.refresh_displays() {
++                                self.events.fetch_or(EVENT_DISPLAY, Ordering::AcqRel);
++                                self.interrupt.signal_config_change();
++                            }
++                        }
++                        Err(Errno::EINTR | Errno::EAGAIN) => {}
++                        Err(e) => {
++                            error!("Failed to read GPU display wake pipe: {e}");
++                            self.change_fd = None;
++                        }
++                    }
++                }
++                if !control.contains(PollFlags::POLLIN) {
++                    continue;
++                }
++            }
+             if let Err(e) = self.control_evt.read() {
+                 error!("Failed to read control_evt: {e:?}");
+                 continue;
+diff --git a/src/libkrun/src/api/device_builders.rs b/src/libkrun/src/api/device_builders.rs
+index 906fa3d..40d550b 100644
+--- a/src/libkrun/src/api/device_builders.rs
++++ b/src/libkrun/src/api/device_builders.rs
+@@ -2144,6 +2144,7 @@ export_bitflags! {
+ #[cfg(feature = "gpu")]
+ struct GpuAttachArgs {
+     backend_config: GpuBackendConfig,
++    change_fd: Option<OwnedFd>,
+     #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+     export_table: Option<devices::virtio::fs::ExportTable>,
+ }
+@@ -2167,7 +2168,7 @@ fn attach_gpu(backend: impl DisplayBackend + 'static) -> AttachGpu {
+                 "the built-in GPU requires BASIC_FRAMEBUFFER for display output",
+             ));
+         }
+-        let gpu = devices::virtio::Gpu::new(
++        let mut gpu = devices::virtio::Gpu::new(
+             args.backend_config,
+             num_scanouts,
+             backend,
+@@ -2178,6 +2179,7 @@ fn attach_gpu(backend: impl DisplayBackend + 'static) -> AttachGpu {
+             ConfigurationError::Internal(format!("cannot create the GPU device: {e:?}").into())
+         })?;
+ 
++        gpu.set_display_change_fd(args.change_fd);
+         let inner = Arc::new(Mutex::new(gpu));
+ 
+         if let Some(region) = ctx.gpu_shm_mapping() {
+@@ -2199,6 +2201,7 @@ pub struct GpuDevice {
+     backend_config: GpuBackendConfig,
+     attach: AttachGpu,
+     shm_size: usize,
++    change_fd: Option<OwnedFd>,
+     #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+     export_table: Option<devices::virtio::fs::ExportTable>,
+ }
+@@ -2249,6 +2252,7 @@ impl GpuDevice {
+             backend_config: GpuBackendConfig::new(capsets.bits()),
+             attach: attach_gpu(NoopDisplayBackend),
+             shm_size: Self::DEFAULT_SHM_SIZE,
++            change_fd: None,
+             #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+             export_table: None,
+         })
+@@ -2261,6 +2265,13 @@ impl GpuDevice {
+         self.attach = attach_gpu(backend);
+     }
+ 
++    /// Take ownership of a readable wake pipe for display changes. The GPU reads
++    /// and discards wake bytes, then queries each display via its context.
++    /// Pass `None` to disable display-change notifications.
++    pub fn set_display_change_fd(&mut self, fd: Option<OwnedFd>) {
++        self.change_fd = fd;
++    }
++
+     /// Let `fs` hand guest-exported host file descriptors to this GPU backend.
+     ///
+     /// Required for cross-domain shared memory (X11 sync fences, shared
+@@ -2406,6 +2417,7 @@ impl<'vmm> AttachDevice<'vmm> for GpuDevice {
+             ctx,
+             GpuAttachArgs {
+                 backend_config: self.backend_config,
++                change_fd: self.change_fd,
+                 #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+                 export_table: self.export_table,
+             },
+-- 
+2.98.0
+

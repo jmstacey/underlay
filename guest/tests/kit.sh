@@ -1,6 +1,10 @@
 #!/bin/bash
 # Build tiny Arch packages and exercise updates without a VM or privileges.
 set -euo pipefail
+if (( $# > 1 )) || [[ $# == 1 && ${1:-} != --archives-only ]]; then
+    echo "usage: $0 [--archives-only]" >&2
+    exit 2
+fi
 guest=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -58,6 +62,13 @@ if build /dev/null; then echo "accepted mismatched image"; exit 1; fi
 cp pkgs/underlay-agent-*.gz pkgs/underlay-agent-0-old.pkg.tar.gz
 if build boot/Image; then echo "accepted two agents"; exit 1; fi
 rm pkgs/underlay-agent-0-old.pkg.tar.gz
+
+# macOS builds archives on a typically case-insensitive volume. The
+# installer below runs inside Linux and relies on GNU mv and ln (-T).
+if [[ ${1:-} == --archives-only ]]; then
+    echo "kit archive tests passed"
+    exit 0
+fi
 
 # Redirect absolute paths, stub the Linux tools and record extraction.
 sed -e 's|prefix=/opt/underlay|prefix=$PWD/disk/opt/underlay|' -e 's|dest=/\$path|dest=$PWD/disk/$path|' -e 's|/sys/fs/|./sys/fs/|g' -e 's|/run/|./run/|g' -e 's|/etc/|./etc/|g' -e 's|/usr/|./disk/usr/|g' kit/install > install

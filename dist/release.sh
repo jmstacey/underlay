@@ -46,7 +46,7 @@ the first launch; allow it with
     xattr -dr com.apple.quarantine /Applications/Underlay.app
 
 or under System Settings, Privacy & Security, Open Anyway. Apple silicon,
-macOS 26 or later.
+macOS 27 or later.
 
 \`Underlay.dmg\` sha256 \`$sum\`, built from $head.
 NOTES

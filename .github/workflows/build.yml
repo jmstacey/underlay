@@ -10,12 +10,22 @@ name: build
 on:
   workflow_dispatch:
   push:
+    # Path filters apply to branches only. Every release tag still runs.
+    branches: [main]
     tags: ['v*']
+    paths:
+      - .github/workflows/build.yml
+      - guest/**
+      - crates/underlay-agent/**
+      - crates/underlay-proto/**
+      - Cargo.toml
+      - Cargo.lock
 permissions:
-  contents: write
+  contents: read
 jobs:
-  # Two or three hours when the kernel's recipe changed, and seconds when it
-  # did not: the package is kept under a key made of guest/kernel.
+  # Tags can restore main's caches, but cannot reuse another tag's cache.
+  # Only an exact match may supply packages. On a miss, ccache checks
+  # individual compiler invocations against the current sources and tools.
   kernel:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 350
@@ -28,17 +38,30 @@ jobs:
       - run: bash guest/tests/plasma-stop.sh
       - run: bash guest/tests/plasma-session.sh
       - run: python3 guest/tests/plasma-scale.py
+      - name: Test guest kit installation and recovery
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools
+          guest/tests/kit.sh
+      - id: inputs
+        run: echo "key=kernel-arm64-${{ hashFiles('guest/kernel/**', 'guest/build.sh', 'guest/image/archlinuxarm.asc') }}" >> "$GITHUB_OUTPUT"
       - id: kept
         uses: actions/cache@v6
         with:
           path: target/guest/kernel
-          key: kernel-with-headers-${{ hashFiles('guest/kernel/**') }}
+          key: ${{ steps.inputs.outputs.key }}
+      - uses: actions/cache@v6
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          path: target/guest/ccache
+          key: ccache-${{ steps.inputs.outputs.key }}
+          restore-keys: ccache-kernel-arm64-
       - name: Build the kernel
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
           mkdir -p target/guest
           sudo guest/build.sh container
-          sudo docker run --rm -v "$PWD":/src:ro -v "$PWD/target/guest":/out alarm /src/guest/build.sh kernel
+          sudo docker run --rm -e UNDERLAY_CACHE=1 -v "$PWD":/src:ro -v "$PWD/target/guest":/out alarm /src/guest/build.sh kernel
           sudo chown -R "$(id -u)" target/guest
       - uses: actions/upload-artifact@v7
         with:
@@ -56,11 +79,8 @@ jobs:
         with:
           name: kernel
           path: target/guest/kernel
-      # Kept until the agent, the guest's files or the kernel change. The
-      # container's own packages move on meanwhile: a new builder is made
-      # when something of ours changes. Cargo.lock is left out of the key,
-      # since every release's version is written into it: after updating a
-      # crate the agent uses, raise its pkgrel, which is in the key.
+      - id: inputs
+        run: echo "key=guest-arm64-${{ hashFiles('target/guest/kernel/**', 'guest/**', 'crates/underlay-agent/**', 'crates/underlay-proto/**', 'Cargo.toml', 'Cargo.lock') }}" >> "$GITHUB_OUTPUT"
       - id: kept
         uses: actions/cache@v6
         with:
@@ -70,16 +90,25 @@ jobs:
             target/guest/builder.img
             target/guest/unlock.img
             target/guest/SHA256SUMS
-          key: guest-${{ hashFiles('target/guest/kernel/**', 'guest/**', 'crates/underlay-agent/**', 'crates/underlay-proto/**') }}
+          key: ${{ steps.inputs.outputs.key }}
+      - uses: actions/cache@v6
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          path: target/guest/agent-target
+          key: cargo-${{ steps.inputs.outputs.key }}
+          restore-keys: cargo-guest-arm64-
       - name: Build the packages and the image builder
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
           sudo guest/build.sh container
-          sudo docker run --rm -v "$PWD":/src:ro -v "$PWD/target/guest":/out alarm /src/guest/build.sh packages
+          sudo docker run --rm -e UNDERLAY_CACHE=1 -v "$PWD":/src:ro -v "$PWD/target/guest":/out alarm /src/guest/build.sh packages
           sudo chown -R "$(id -u)" target/guest
       - name: Check the cached guest uses this kernel
-        run: cmp target/guest/kernel/linux-underlay-[0-9]*.pkg.tar.* target/guest/pkgs/linux-underlay-[0-9]*.pkg.tar.*
+        run: |
+          cmp target/guest/kernel/linux-underlay-[0-9]*.pkg.tar.* target/guest/pkgs/linux-underlay-[0-9]*.pkg.tar.*
+          (cd target/guest && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v7
+        if: github.event_name != 'push' || github.ref_type == 'tag'
         with:
           name: guest
           path: |
@@ -91,8 +120,12 @@ jobs:
           retention-days: 7
 
   mac:
+    # Main only warms the Linux caches. host.yml builds the Mac separately.
+    if: github.event_name != 'push' || github.ref_type == 'tag'
+    permissions:
+      contents: write
     needs: guest
-    runs-on: macos-26
+    runs-on: macos-27
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
@@ -101,7 +134,8 @@ jobs:
         with:
           name: guest
           path: target/guest
-      - run: guest/tests/kit.sh
+      - name: Test guest kit archives on macOS
+        run: guest/tests/kit.sh --archives-only
       - name: Verify the guest build
         run: (cd target/guest && test -f pkgs/underlay-camera-*.pkg.tar.* && shasum -a 256 -c SHA256SUMS)
       # With the certificate the releases are signed with, macOS keeps the

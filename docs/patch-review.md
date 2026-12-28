@@ -1,5 +1,9 @@
 # Platform patch review
 
+The current libkrun 2 port pins `3501004` (`v2.0.0`) with the 12-patch series
+in [patches.md](patches.md); the review below records the earlier 0.2.0
+libkrun 1.19 baseline and is retained as historical evidence.
+
 Reviewed against the 0.2.0 baseline (`4744a9d`). This is a source review.
 The failure cases below are test targets unless identified as observed.
 The local results below are separate from the baseline findings.
