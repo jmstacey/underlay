@@ -3,8 +3,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 # For the oldest macOS the app runs on, as vendor/build.sh builds.
-export MACOSX_DEPLOYMENT_TARGET=26.0
-sdk=$(find /Library/Developer/CommandLineTools/SDKs -maxdepth 1 -name "MacOSX26*.sdk" 2>/dev/null | sort -V | tail -1)
+export MACOSX_DEPLOYMENT_TARGET=27.0
+sdk=$(find /Library/Developer/CommandLineTools/SDKs -maxdepth 1 -name "MacOSX27*.sdk" 2>/dev/null | sort -V | tail -1)
 [ -z "$sdk" ] || export SDKROOT="$sdk"
 
 rust() {

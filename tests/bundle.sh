@@ -21,6 +21,15 @@ cp "$resources/kit/root.tar.gz" "$kit/"
 "${verify[@]}" "$copy"
 echo damage >> "$copy/Contents/Helpers/underlay-usb"
 if "${verify[@]}" "$copy"; then echo "accepted a corrupted helper"; exit 1; fi
+cp "$app/Contents/Helpers/underlay-usb" "$copy/Contents/Helpers/"
+
+# A correctly signed helper can still be linked against the wrong ABI.
+vmm=$copy/Contents/Helpers/underlayd
+install_name_tool -change @rpath/libkrun.2.dylib @rpath/libkrun.dylib "$vmm"
+codesign -f -s - --entitlements "$root/dist/underlayd.entitlements" "$vmm"
+codesign -f -s - "$copy"
+if "${verify[@]}" "$copy" 2>"$tmp/error"; then echo "accepted a helper linked against libkrun 1"; exit 1; fi
+grep -Fx 'underlayd must load only bundled libkrun ABI 2' "$tmp/error"
 
 # Keep the release and path unchanged, and recompute the kit manifest.
 # Only comparing module content with the boot image can catch this.

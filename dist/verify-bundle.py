@@ -30,8 +30,14 @@ def verify(app, host_only, release, dev=False):
     for name in ["underlayd", "underlay", "underlay-usb", "gvproxy", "underlay-netd"]:
         subprocess.run([*check, helpers / name], check=True)
     libraries = contents / "Frameworks"
-    for name in ["libkrun.dylib", "libvulkan_kosmickrisp.dylib"]:
+    for name in ["libkrun.2.dylib", "libvulkan_kosmickrisp.dylib"]:
         require((libraries / name).is_file(), f"missing {name}")
+    require(not (libraries / "libkrun.dylib").exists(), "stale unversioned libkrun")
+    krun_id = subprocess.check_output(["otool", "-D", libraries / "libkrun.2.dylib"], text=True).splitlines()[1:]
+    require(krun_id == ["@rpath/libkrun.2.dylib"], "wrong libkrun install name")
+    load = subprocess.check_output(["otool", "-L", helpers / "underlayd"], text=True).splitlines()[1:]
+    krun_load = [line.strip().split(" (")[0] for line in load if "libkrun" in line]
+    require(krun_load == ["@rpath/libkrun.2.dylib"], "underlayd must load only bundled libkrun ABI 2")
     for library in libraries.glob("*.dylib"):
         subprocess.run([*check, library], check=True)
 

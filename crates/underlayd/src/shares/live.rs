@@ -19,7 +19,7 @@ pub const APP: &str = "share-live-v1";
 pub const GUEST: &str = "share-agent-v1";
 
 pub type Folders = Arc<Mutex<Vec<(String, PathBuf)>>>;
-type Change = unsafe extern "C" fn(*const c_char, *const c_char, bool) -> i32;
+type Change = unsafe extern "C" fn(*const c_char, *const c_char, bool, u32, u32) -> i32;
 
 fn backend() -> Option<Change> {
     // Older development prefixes still boot with static shares.
@@ -51,11 +51,12 @@ struct Live {
     sidecar: Option<PathBuf>,
     busy: AtomicBool,
     waiting: Mutex<Option<(String, mpsc::Sender<String>)>>,
+    owner: (u32, u32),
 }
 
 static LIVE: OnceLock<Live> = OnceLock::new();
 
-pub fn install(shares: &[Share<'_>], exec: Option<&Path>, enabled: bool) -> Result<(Folders, bool)> {
+pub fn install(shares: &[Share<'_>], exec: Option<&Path>, enabled: bool, owner: (u32, u32)) -> Result<(Folders, bool)> {
     let devices = shares
         .iter()
         .filter_map(|s| {
@@ -82,6 +83,7 @@ pub fn install(shares: &[Share<'_>], exec: Option<&Path>, enabled: bool) -> Resu
         sidecar,
         busy: AtomicBool::new(false),
         waiting: Mutex::default(),
+        owner,
     };
     live.publish(&live.devices.lock().unwrap(), &mut live.folders.lock().unwrap())?;
     let result = (live.folders.clone(), live.backend.is_some());
@@ -279,7 +281,7 @@ impl Live {
             -libc::ENOENT
         } else {
             // SAFETY: both C strings are live, and NULL means revoke.
-            unsafe { change(tag.as_ptr(), path, mode == "ro") }
+            unsafe { change(tag.as_ptr(), path, mode == "ro", self.owner.0, self.owner.1) }
         };
         if result != 0 {
             drop(folders);

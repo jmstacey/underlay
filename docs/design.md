@@ -15,7 +15,7 @@ the harness described in [benchmarking.md](benchmarking.md).
 1. [One direct boot path](#one-direct-boot-path)
 2. [Distribution images and guest kit](#distribution-images-and-guest-kit)
 3. [The platform exposes standard Linux interfaces only](#the-platform-exposes-standard-linux-interfaces-only)
-4. [The VMM is built on libkrun 1.19](#the-vmm-is-built-on-libkrun-119)
+4. [The VMM is built on libkrun 2](#the-vmm-is-built-on-libkrun-2)
 5. [A guest agent handles what no device covers](#a-guest-agent-handles-what-no-device-covers)
 6. [The desktop is installed at first run](#the-desktop-is-installed-at-first-run)
 7. [What Underlay changes in a desktop](#what-underlay-changes-in-a-desktop)
@@ -91,22 +91,25 @@ platform.
 **Reconsider if** a shell needs something from the host that neither a
 standard device nor a generic D-Bus property can carry.
 
-## The VMM is built on libkrun 1.19
+## The VMM is built on libkrun 2
 
-**Context.** libkrun's `main` branch is version 2.0. It has a new builder
-API that its own README describes as unstable, no virtio-snd, no bundled
-EDK2, and a display path that is only reachable through vhost-user, which
-is Linux-only.
+**Context.** libkrun 2 has a new builder API, direct display-context and
+input callbacks and libkrun's own EDID/displayid handling. Stock 2.0 still
+lacks a macOS Core Audio backend and lacks the shared-blob scanout, cursor,
+host-present pacing and live-share hooks Underlay needs on macOS.
 
-**Decision.** Underlay builds on the `stable-1.19.x` branch with a patch
-series, described in [patches.md](patches.md). That branch has the
-display, input and sound support the project needs, although each
-required work: the display backend copied every frame through the CPU and
-had no fence, `SET_SCANOUT_BLOB` was not handled, and sound had only a
-PipeWire backend.
+**Decision.** Underlay pins libkrun `v2.0.0` and carries the minimal patch
+series described in [patches.md](patches.md): Core Audio and its event-wait
+timeout, input event waiting, display hotplug/physical size, linear shared
+blob scanout, cursor, present fences, network proxy recovery, guest RAM
+accounting and macOS file caching/live-share replacement. The macOS display
+adapter uses the stock `DisplayContext`/`DisplayInfoWriter` path with the
+existing Metal/IOSurface renderer and direct shared-memory import, without a
+CPU pixel-copy fallback.
 
-**Reconsider when** 2.0 is released, or when its display API gains a
-handle type that a macOS backend can present without a copy.
+**Reconsider when** upstream libkrun 2 supplies the same sound, display,
+cursor/fence, share-replacement or Hypervisor RAM behavior directly and the
+corresponding patch can be removed.
 
 ## A guest agent handles what no device covers
 
@@ -231,9 +234,9 @@ memory, DRM format modifiers or transform feedback. Both support
   to GL 2.1 and GLES 2.0, which Hyprland cannot run on. The guest sets
   Mesa's version overrides to GL 4.6 and GLES 3.2.
 
-**Alternatives.** The virglrenderer fork that libkrun 1.19 was written
-against limits the guest to a Vulkan 1.3 device without
-`VK_KHR_maintenance5`, which Zink requires.
+**Alternatives.** The older virglrenderer fork that libkrun 1.19 used
+limits the guest to a Vulkan 1.3 device without `VK_KHR_maintenance5`, which
+Zink requires.
 
 **Consequences.**
 

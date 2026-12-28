@@ -1,0 +1,3190 @@
+From fe21b12a723d55ba6425ba4204e4e2f84b073b74 Mon Sep 17 00:00:00 2001
+From: Underlay <underlay@localhost>
+Date: Sun, 27 Dec 2026 14:32:21 -0700
+Subject: [PATCH] virtio-snd: port Underlay Core Audio to libkrun 2
+
+Use the v1 libkrun virtio-snd device and Underlay Core Audio backend on macOS only. Preserve playback, capture authorization checks, route and stalled callback recovery, and late buffer handling. Attach it using the v2 MMIO device builder and export only construction/destruction. No streaming tap, mixer controls, channel expansion or external sound device.
+
+The libkrun 2 attachment pattern and tag are adapted from Steamac v1.12.1 host/libkrun/patches/0009 (Apache-2.0; Copyright 2026 FX GAMES FZ LLC and patch authors; that patch credits KohutYan, lex and Slosh). The underlying sound device retains its libkrun/Underlay provenance and SPDX notices.
+---
+ Makefile                                      |   3 +
+ bindings/libkrun-via-cdylib/ffier-krun.json   |  64 ++
+ include/libkrun.h                             |  17 +-
+ src/devices/Cargo.toml                        |   1 +
+ src/devices/src/virtio/mod.rs                 |   2 +
+ src/devices/src/virtio/snd/audio_backends.rs  |  42 +
+ .../virtio/snd/audio_backends/coreaudio.rs    | 933 ++++++++++++++++++
+ src/devices/src/virtio/snd/device.rs          | 142 +++
+ src/devices/src/virtio/snd/mod.rs             | 293 ++++++
+ src/devices/src/virtio/snd/stream.rs          | 342 +++++++
+ src/devices/src/virtio/snd/virtio_sound.rs    | 504 ++++++++++
+ src/devices/src/virtio/snd/worker.rs          | 592 +++++++++++
+ src/libkrun/Cargo.toml                        |   1 +
+ src/libkrun/src/api/device_builders.rs        |  26 +
+ src/libkrun/src/api/mod.rs                    |   6 +
+ src/libkrun/src/lib.rs                        |   2 +-
+ 16 files changed, 2967 insertions(+), 3 deletions(-)
+ create mode 100644 src/devices/src/virtio/snd/audio_backends.rs
+ create mode 100644 src/devices/src/virtio/snd/audio_backends/coreaudio.rs
+ create mode 100644 src/devices/src/virtio/snd/device.rs
+ create mode 100644 src/devices/src/virtio/snd/mod.rs
+ create mode 100644 src/devices/src/virtio/snd/stream.rs
+ create mode 100644 src/devices/src/virtio/snd/virtio_sound.rs
+ create mode 100644 src/devices/src/virtio/snd/worker.rs
+
+diff --git a/Makefile b/Makefile
+index 4d8d094..74e86f3 100644
+--- a/Makefile
++++ b/Makefile
+@@ -69,6 +69,9 @@ endif
+ ifeq ($(INPUT),1)
+     FEATURE_FLAGS += --features input
+ endif
++ifeq ($(SND),1)
++    FEATURE_FLAGS += --features snd
++endif
+ ifeq ($(VHOST_USER),1)
+     FEATURE_FLAGS += --features vhost-user
+ endif
+diff --git a/bindings/libkrun-via-cdylib/ffier-krun.json b/bindings/libkrun-via-cdylib/ffier-krun.json
+index 026b0f3..80ecab9 100644
+--- a/bindings/libkrun-via-cdylib/ffier-krun.json
++++ b/bindings/libkrun-via-cdylib/ffier-krun.json
+@@ -555,6 +555,14 @@
+       },
+       "bless": "replaces_self"
+     },
++    "SndDevice": {
++      "kind": {
++        "handle": {
++          "c_name": "KrunSndDevice"
++        }
++      },
++      "type_tag": 16777286
++    },
+     "StartError": {
+       "kind": {
+         "error": {
+@@ -2559,6 +2567,38 @@
+         }
+       }
+     },
++    {
++      "name": "SndDevice",
++      "destroy_ffi_name": "krun_snd_device_destroy",
++      "thread_safety": {
++        "send": true
++      },
++      "methods": [
++        {
++          "name": "new",
++          "receiver": "none",
++          "params": [],
++          "ret": {
++            "return_kind": "value",
++            "type": "SndDevice"
++          },
++          "ffi_name": "krun_snd_device_new"
++        }
++      ],
++      "cfg": {
++        "kind": "all",
++        "value": [
++          {
++            "kind": "target_os",
++            "value": "macos"
++          },
++          {
++            "kind": "feature",
++            "value": "snd"
++          }
++        ]
++      }
++    },
+     {
+       "name": "RtcDevice",
+       "destroy_ffi_name": "krun_rtc_device_destroy",
+@@ -6048,6 +6088,30 @@
+         ]
+       }
+     },
++    {
++      "trait_name": "AttachDevice",
++      "struct_name": "SndDevice",
++      "lifetimes": [
++        "vmm"
++      ],
++      "trait_lifetime_args": [
++        "vmm"
++      ],
++      "methods": [],
++      "cfg": {
++        "kind": "all",
++        "value": [
++          {
++            "kind": "target_os",
++            "value": "macos"
++          },
++          {
++            "kind": "feature",
++            "value": "snd"
++          }
++        ]
++      }
++    },
+     {
+       "trait_name": "AttachDevice",
+       "struct_name": "RtcDevice",
+diff --git a/include/libkrun.h b/include/libkrun.h
+index cb07676..6f2fb98 100644
+--- a/include/libkrun.h
++++ b/include/libkrun.h
+@@ -41,6 +41,7 @@ typedef void* KrunVmm;
+ typedef void* KrunVmmHandle;
+ typedef void* KrunBalloonDevice;
+ typedef void* KrunRngDevice;
++typedef void* KrunSndDevice;
+ typedef void* KrunRtcDevice;
+ typedef void* KrunVsockDevice;
+ typedef void* KrunBlockDevice;
+@@ -50,7 +51,7 @@ typedef void* KrunGpuDevice;
+ typedef void* KrunInputDevice;
+ typedef void* KrunDisplayInfoWriter;
+ typedef void* KrunEventRx;
+-typedef void* KrunAttachDevice; /* KrunRtcDevice | KrunFsDevice | KrunConsoleDevice | KrunBlockDevice | KrunNetDevice | KrunGpuDevice | KrunInputDevice | KrunVhostUserDevice | KrunBalloonDevice | KrunRngDevice | KrunVsockDevice */
++typedef void* KrunAttachDevice; /* KrunSndDevice | KrunRtcDevice | KrunFsDevice | KrunConsoleDevice | KrunBlockDevice | KrunNetDevice | KrunGpuDevice | KrunInputDevice | KrunVhostUserDevice | KrunBalloonDevice | KrunRngDevice | KrunVsockDevice */
+ typedef void* KrunDeviceManager; /* KrunMmioDeviceManager | KrunPciDeviceManager */
+ typedef void* KrunDisplayBackend; /* KrunVtableDisplayBackend */
+ typedef void* KrunDisplayContext; /* KrunVtableDisplayContext */
+@@ -62,7 +63,7 @@ typedef void* KrunPushStr; /* KrunVtablePushStr */
+ #ifndef KRUN_PRIMITIVES_DEFINED
+ #define KRUN_PRIMITIVES_DEFINED
+ 
+-typedef void* KrunObject; /* KrunConfigurationError | KrunPayloadError | KrunStartError | KrunVmControlError | KrunLogError | KrunDisplayBackendError | KrunInputBackendError | KrunMmioDeviceManager | KrunPciDeviceManager | KrunFsDevice | KrunConsoleDevice | KrunConsoleBuilder | KrunFsOverlay | KrunPayload | KrunNitroConfig | KrunVmmBuilder | KrunVmm | KrunVmmHandle | KrunBalloonDevice | KrunRngDevice | KrunRtcDevice | KrunVsockDevice | KrunBlockDevice | KrunNetDevice | KrunVhostUserDevice | KrunGpuDevice | KrunInputDevice | KrunDisplayInfoWriter | KrunEventRx */
++typedef void* KrunObject; /* KrunConfigurationError | KrunPayloadError | KrunStartError | KrunVmControlError | KrunLogError | KrunDisplayBackendError | KrunInputBackendError | KrunMmioDeviceManager | KrunPciDeviceManager | KrunFsDevice | KrunConsoleDevice | KrunConsoleBuilder | KrunFsOverlay | KrunPayload | KrunNitroConfig | KrunVmmBuilder | KrunVmm | KrunVmmHandle | KrunBalloonDevice | KrunRngDevice | KrunSndDevice | KrunRtcDevice | KrunVsockDevice | KrunBlockDevice | KrunNetDevice | KrunVhostUserDevice | KrunGpuDevice | KrunInputDevice | KrunDisplayInfoWriter | KrunEventRx */
+ 
+ typedef uint64_t KrunResult;
+ #define KRUN_RESULT_SUCCESS 0
+@@ -1013,6 +1014,18 @@ void krun_rng_device_destroy(KrunRngDevice handle);
+ typedef void (*krun_rng_device_destroy_fn)(KrunRngDevice handle);
+ #endif
+ 
++#if (defined(__APPLE__) && TARGET_OS_OSX)
++/* ========================================================================
++ * SndDevice
++ * ======================================================================== */
++
++KrunSndDevice krun_snd_device_new(void);
++typedef KrunSndDevice (*krun_snd_device_new_fn)(void);
++
++void krun_snd_device_destroy(KrunSndDevice handle);
++typedef void (*krun_snd_device_destroy_fn)(KrunSndDevice handle);
++#endif
++
+ #if (defined(__linux__) && !defined(__ANDROID__))
+ /* ========================================================================
+  * RtcDevice
+diff --git a/src/devices/Cargo.toml b/src/devices/Cargo.toml
+index 4e049f4..eae1470 100644
+--- a/src/devices/Cargo.toml
++++ b/src/devices/Cargo.toml
+@@ -14,6 +14,7 @@ amd-sev = ["blk", "tee"]
+ tdx = ["blk", "tee"]
+ net = []
+ blk = []
++snd = ["thiserror"]
+ gpu = ["rutabaga_gfx", "thiserror", "zerocopy", "krun_display"]
+ gpu-virglrenderer = ["gpu", "rutabaga_gfx/virgl_renderer"]
+ gpu-gfxstream = ["gpu", "rutabaga_gfx/gfxstream"]
+diff --git a/src/devices/src/virtio/mod.rs b/src/devices/src/virtio/mod.rs
+index 8505ef4..edc2e6c 100644
+--- a/src/devices/src/virtio/mod.rs
++++ b/src/devices/src/virtio/mod.rs
+@@ -36,6 +36,8 @@ mod queue;
+ pub mod rng;
+ #[cfg(target_os = "linux")]
+ pub mod rtc;
++#[cfg(all(target_os = "macos", feature = "snd"))]
++pub mod snd;
+ #[cfg(feature = "vhost-user")]
+ pub mod vhost_user;
+ pub mod vsock;
+diff --git a/src/devices/src/virtio/snd/audio_backends.rs b/src/devices/src/virtio/snd/audio_backends.rs
+new file mode 100644
+index 0000000..5e2c773
+--- /dev/null
++++ b/src/devices/src/virtio/snd/audio_backends.rs
+@@ -0,0 +1,42 @@
++// Manos Pitsidianakis <manos.pitsidianakis@linaro.org>
++// SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
++
++mod coreaudio;
++
++use std::sync::{Arc, RwLock};
++
++use self::coreaudio::CoreAudioBackend;
++use super::{Result, VirtioSndPcmSetParams, stream::Stream};
++
++pub trait AudioBackend {
++    fn check_devices(&self);
++
++    fn write(&self, stream_id: u32) -> Result<()>;
++
++    #[allow(dead_code)]
++    fn read(&self, stream_id: u32) -> Result<()>;
++
++    fn set_parameters(&self, _stream_id: u32, _: VirtioSndPcmSetParams) -> Result<()> {
++        Ok(())
++    }
++
++    fn prepare(&self, _stream_id: u32) -> Result<()> {
++        Ok(())
++    }
++
++    fn release(&self, _stream_id: u32) -> Result<()> {
++        Ok(())
++    }
++
++    fn start(&self, _stream_id: u32) -> Result<()> {
++        Ok(())
++    }
++
++    fn stop(&self, _stream_id: u32) -> Result<()> {
++        Ok(())
++    }
++}
++
++pub fn alloc_audio_backend(streams: Arc<RwLock<Vec<Stream>>>) -> Box<dyn AudioBackend + Send + Sync> {
++    Box::new(CoreAudioBackend::new(streams))
++}
+diff --git a/src/devices/src/virtio/snd/audio_backends/coreaudio.rs b/src/devices/src/virtio/snd/audio_backends/coreaudio.rs
+new file mode 100644
+index 0000000..4dbbbc5
+--- /dev/null
++++ b/src/devices/src/virtio/snd/audio_backends/coreaudio.rs
+@@ -0,0 +1,933 @@
++// Core Audio backend: each output stream is a default output unit whose
++// render callback takes PCM from the stream's buffers, as the guest queued
++// them, converting format and rate as the unit's input format says. Each
++// input stream is an audio queue on the default input, made only while the
++// guest records, whose callback fills the stream's buffers.
++// SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
++
++use std::{
++    collections::HashMap,
++    ffi::c_void,
++    ptr,
++    sync::{
++        Arc, Mutex, RwLock,
++        atomic::{AtomicBool, Ordering},
++    },
++};
++
++use log::{debug, error};
++
++use super::AudioBackend;
++use crate::virtio::snd::{
++    Direction, Error, Result, VirtioSndPcmSetParams,
++    stream::{PCMState, Stream},
++    virtio_sound::*,
++};
++
++type OSStatus = i32;
++type AudioUnit = *mut c_void;
++type AudioComponent = *mut c_void;
++
++#[repr(C)]
++struct AudioComponentDescription {
++    component_type: u32,
++    component_sub_type: u32,
++    component_manufacturer: u32,
++    component_flags: u32,
++    component_flags_mask: u32,
++}
++
++#[repr(C)]
++struct AudioStreamBasicDescription {
++    sample_rate: f64,
++    format_id: u32,
++    format_flags: u32,
++    bytes_per_packet: u32,
++    frames_per_packet: u32,
++    bytes_per_frame: u32,
++    channels_per_frame: u32,
++    bits_per_channel: u32,
++    reserved: u32,
++}
++
++#[repr(C)]
++struct AudioBuffer {
++    number_channels: u32,
++    data_byte_size: u32,
++    data: *mut c_void,
++}
++
++#[repr(C)]
++struct AudioBufferList {
++    number_buffers: u32,
++    buffers: [AudioBuffer; 1],
++}
++
++type RenderCallback = unsafe extern "C" fn(
++    ref_con: *mut c_void,
++    action_flags: *mut u32,
++    time_stamp: *const c_void,
++    bus_number: u32,
++    number_frames: u32,
++    data: *mut AudioBufferList,
++) -> OSStatus;
++
++#[repr(C)]
++struct AURenderCallbackStruct {
++    input_proc: RenderCallback,
++    input_proc_ref_con: *mut c_void,
++}
++
++type AudioQueueRef = *mut c_void;
++
++#[repr(C)]
++struct AudioQueueBuffer {
++    audio_data_bytes_capacity: u32,
++    audio_data: *mut c_void,
++    audio_data_byte_size: u32,
++    user_data: *mut c_void,
++    packet_description_capacity: u32,
++    packet_descriptions: *mut c_void,
++    packet_description_count: u32,
++}
++
++type InputCallback = unsafe extern "C" fn(
++    user_data: *mut c_void,
++    queue: AudioQueueRef,
++    buffer: *mut AudioQueueBuffer,
++    start_time: *const c_void,
++    number_packet_descriptions: u32,
++    packet_descs: *const c_void,
++);
++
++#[link(name = "AudioToolbox", kind = "framework")]
++unsafe extern "C" {
++    fn AudioQueueNewInput(
++        format: *const AudioStreamBasicDescription,
++        callback: InputCallback,
++        user_data: *mut c_void,
++        run_loop: *const c_void,
++        run_loop_mode: *const c_void,
++        flags: u32,
++        out: *mut AudioQueueRef,
++    ) -> OSStatus;
++    fn AudioQueueAllocateBuffer(queue: AudioQueueRef, size: u32, out: *mut *mut AudioQueueBuffer) -> OSStatus;
++    fn AudioQueueEnqueueBuffer(
++        queue: AudioQueueRef,
++        buffer: *mut AudioQueueBuffer,
++        number_packet_descs: u32,
++        packet_descs: *const c_void,
++    ) -> OSStatus;
++    fn AudioQueueStart(queue: AudioQueueRef, start_time: *const c_void) -> OSStatus;
++    fn AudioQueueStop(queue: AudioQueueRef, immediate: u8) -> OSStatus;
++    fn AudioQueueDispose(queue: AudioQueueRef, immediate: u8) -> OSStatus;
++    fn AudioComponentFindNext(component: AudioComponent, desc: *const AudioComponentDescription) -> AudioComponent;
++    fn AudioComponentInstanceNew(component: AudioComponent, out: *mut AudioUnit) -> OSStatus;
++    fn AudioComponentInstanceDispose(unit: AudioUnit) -> OSStatus;
++    fn AudioUnitSetProperty(
++        unit: AudioUnit,
++        id: u32,
++        scope: u32,
++        element: u32,
++        data: *const c_void,
++        size: u32,
++    ) -> OSStatus;
++    fn AudioUnitInitialize(unit: AudioUnit) -> OSStatus;
++    fn AudioUnitUninitialize(unit: AudioUnit) -> OSStatus;
++    fn AudioOutputUnitStart(unit: AudioUnit) -> OSStatus;
++    fn AudioOutputUnitStop(unit: AudioUnit) -> OSStatus;
++}
++
++const fn fourcc(s: &[u8; 4]) -> u32 {
++    u32::from_be_bytes(*s)
++}
++
++const K_AUDIO_UNIT_TYPE_OUTPUT: u32 = fourcc(b"auou");
++const K_AUDIO_UNIT_SUB_TYPE_DEFAULT_OUTPUT: u32 = fourcc(b"def ");
++const K_AUDIO_UNIT_MANUFACTURER_APPLE: u32 = fourcc(b"appl");
++const K_AUDIO_FORMAT_LINEAR_PCM: u32 = fourcc(b"lpcm");
++const K_AUDIO_FORMAT_FLAG_IS_SIGNED_INTEGER: u32 = 1 << 2;
++const K_AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
++const K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT: u32 = 8;
++const K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK: u32 = 23;
++const K_AUDIO_UNIT_SCOPE_INPUT: u32 = 1;
++
++#[link(name = "CoreAudio", kind = "framework")]
++unsafe extern "C" {
++    fn AudioObjectGetPropertyData(
++        object: u32,
++        address: *const [u32; 3],
++        qualifier_size: u32,
++        qualifier: *const c_void,
++        size: *mut u32,
++        data: *mut c_void,
++    ) -> OSStatus;
++}
++
++// Only Underlay's Allow button may prompt for microphone permission. A
++// guest PCM START (including an automatic reopen) can only check it.
++#[link(name = "AVFoundation", kind = "framework")]
++unsafe extern "C" {
++    static AVMediaTypeAudio: *const c_void;
++}
++
++#[link(name = "objc")]
++unsafe extern "C" {
++    fn objc_getClass(name: *const std::ffi::c_char) -> *const c_void;
++    fn sel_registerName(name: *const std::ffi::c_char) -> *const c_void;
++    #[link_name = "objc_msgSend"]
++    fn authorization_status(class: *const c_void, sel: *const c_void, media: *const c_void) -> isize;
++}
++
++fn microphone_authorized() -> bool {
++    // SAFETY: +[AVCaptureDevice authorizationStatusForMediaType:] takes
++    // an NSString and returns AVAuthorizationStatus (NSInteger). Messaging
++    // nil returns zero, so a missing class also fails closed.
++    unsafe {
++        authorization_status(
++            objc_getClass(c"AVCaptureDevice".as_ptr()),
++            sel_registerName(c"authorizationStatusForMediaType:".as_ptr()),
++            AVMediaTypeAudio,
++        ) == 3 // AVAuthorizationStatusAuthorized
++    }
++}
++
++// Core Audio's default device can change while a stream is active, or
++// between PREPARE and START. Query it on the worker, never on a callback.
++fn default_device(direction: Direction) -> Option<u32> {
++    let selector = match direction {
++        Direction::Input => fourcc(b"dIn "),
++        Direction::Output => fourcc(b"dOut"),
++    };
++    let address = [selector, fourcc(b"glob"), 0];
++    let mut device = 0u32;
++    let mut size = size_of::<u32>() as u32;
++    // SAFETY: AudioObjectPropertyAddress is three u32 fields; object 1 is
++    // kAudioObjectSystemObject. The default device property is one u32.
++    let status =
++        unsafe { AudioObjectGetPropertyData(1, &address, 0, ptr::null(), &mut size, ptr::addr_of_mut!(device).cast()) };
++    (status == 0).then_some(device)
++}
++
++struct Health {
++    device: Option<u32>,
++    // Give each newly started unit a full check interval to begin.
++    active: AtomicBool,
++}
++
++impl Health {
++    fn new(direction: Direction) -> Self {
++        Self {
++            device: default_device(direction),
++            active: AtomicBool::new(true),
++        }
++    }
++
++    fn changed(&self, device: Option<u32>) -> bool {
++        // Ignore a failed query, but rebind when a previously unknown
++        // route becomes available (including when resuming from sleep).
++        device.is_some() && self.device != device
++    }
++
++    fn stalled(&self, device: Option<u32>) -> bool {
++        self.changed(device) || !self.active.swap(false, Ordering::Relaxed)
++    }
++}
++
++/// What the render callback reads: the streams, and which one is its own.
++struct RenderContext {
++    health: Health,
++    streams: Arc<RwLock<Vec<Stream>>>,
++    stream_id: usize,
++}
++
++/// One stream's output unit or input queue, with the context its callback
++/// was given.
++enum Unit {
++    Output {
++        unit: AudioUnit,
++        context: *mut RenderContext,
++    },
++    Input {
++        queue: AudioQueueRef,
++        context: *mut RenderContext,
++    },
++}
++
++// SAFETY: units and queues may be started, stopped and disposed of from any
++// thread; the context is only read by the callback and freed after the unit
++// or queue is disposed of.
++unsafe impl Send for Unit {}
++
++impl Unit {
++    fn health(&self) -> &Health {
++        let context = match self {
++            Self::Output { context, .. } | Self::Input { context, .. } => *context,
++        };
++        // SAFETY: the unit owns its callback context until disposal.
++        unsafe { &(*context).health }
++    }
++}
++
++impl Drop for Unit {
++    fn drop(&mut self) {
++        // SAFETY: the unit or queue was made by Core Audio and is disposed of
++        // once, synchronously; after that its callback no longer runs, so the
++        // context can be freed.
++        unsafe {
++            match *self {
++                Unit::Output { unit, context } => {
++                    AudioOutputUnitStop(unit);
++                    AudioUnitUninitialize(unit);
++                    AudioComponentInstanceDispose(unit);
++                    drop(Box::from_raw(context));
++                }
++                Unit::Input { queue, context } => {
++                    AudioQueueStop(queue, 1);
++                    AudioQueueDispose(queue, 1);
++                    drop(Box::from_raw(context));
++                }
++            }
++        }
++    }
++}
++
++pub struct CoreAudioBackend {
++    streams: Arc<RwLock<Vec<Stream>>>,
++    units: Mutex<HashMap<u32, Unit>>,
++    microphone_allowed: fn() -> bool,
++}
++
++impl CoreAudioBackend {
++    pub fn new(streams: Arc<RwLock<Vec<Stream>>>) -> Self {
++        Self {
++            streams,
++            units: Mutex::new(HashMap::new()),
++            microphone_allowed: microphone_authorized,
++        }
++    }
++
++    // The sound worker serializes control operations. Validate on a copy
++    // and commit only after the hardware operation succeeds. No stream
++    // lock may be held across Core Audio calls that can wait for callbacks.
++    fn transition(
++        &self,
++        id: u32,
++        next: fn(&mut PCMState) -> std::result::Result<(), crate::virtio::snd::stream::Error>,
++        operation: impl FnOnce() -> Result<()>,
++    ) -> Result<()> {
++        let mut state = self
++            .streams
++            .read()
++            .unwrap()
++            .get(id as usize)
++            .ok_or(Error::StreamWithIdNotFound(id))?
++            .state;
++        next(&mut state)?;
++        operation()?;
++        self.streams.write().unwrap()[id as usize].state = state;
++        Ok(())
++    }
++
++    fn activate(&self, id: u32, direction: Direction) -> Result<()> {
++        let mut units = self.units.lock().unwrap();
++        let unit = match direction {
++            Direction::Input => {
++                if !(self.microphone_allowed)() {
++                    return Err(Error::UnexpectedAudioBackendError(
++                        "microphone permission required".into(),
++                    ));
++                }
++                self.open_input(id)?
++            }
++            Direction::Output => {
++                // A failed start must not leave a stale unit for the next
++                // attempt. Recreate it if the device changed while paused.
++                let unit = match units.remove(&id) {
++                    Some(old) if !old.health().changed(default_device(direction)) => old,
++                    _ => self.open(id)?.ok_or(Error::MissingAudioBackend)?,
++                };
++                let Unit::Output { unit: output, .. } = &unit else {
++                    return Err(Error::MissingAudioBackend);
++                };
++                unit.health().active.store(true, Ordering::Relaxed);
++                // SAFETY: an initialized output unit, owned until disposal.
++                let status = unsafe { AudioOutputUnitStart(*output) };
++                if status != 0 {
++                    return Err(Error::UnexpectedAudioBackendError(format!(
++                        "output start failed ({status})"
++                    )));
++                }
++                unit
++            }
++        };
++        units.insert(id, unit);
++        Ok(())
++    }
++
++    fn open(&self, stream_id: u32) -> Result<Option<Unit>> {
++        let (format, direction) = {
++            let streams = self.streams.read().unwrap();
++            let st = &streams[stream_id as usize];
++            (stream_format(st)?, st.direction)
++        };
++        if direction == Direction::Input {
++            // Made in `start`: an input queue is the Mac's microphone in use.
++            return Ok(None);
++        }
++        let desc = AudioComponentDescription {
++            component_type: K_AUDIO_UNIT_TYPE_OUTPUT,
++            component_sub_type: K_AUDIO_UNIT_SUB_TYPE_DEFAULT_OUTPUT,
++            component_manufacturer: K_AUDIO_UNIT_MANUFACTURER_APPLE,
++            component_flags: 0,
++            component_flags_mask: 0,
++        };
++        let context = Box::into_raw(Box::new(RenderContext {
++            health: Health::new(Direction::Output),
++            streams: self.streams.clone(),
++            stream_id: stream_id as usize,
++        }));
++        let mut unit: AudioUnit = ptr::null_mut();
++        // SAFETY: plain Core Audio calls with valid pointers; on failure the
++        // unit made so far is disposed of by Unit's drop.
++        unsafe {
++            let component = AudioComponentFindNext(ptr::null_mut(), &desc);
++            if component.is_null() || AudioComponentInstanceNew(component, &mut unit) != 0 {
++                drop(Box::from_raw(context));
++                error!("stream {stream_id}: no default output unit");
++                return Err(Error::UnexpectedAudioBackendConfiguration);
++            }
++            let made = Unit::Output { unit, context };
++            let callback = AURenderCallbackStruct {
++                input_proc: render,
++                input_proc_ref_con: context.cast(),
++            };
++            let status = [
++                AudioUnitSetProperty(
++                    unit,
++                    K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT,
++                    K_AUDIO_UNIT_SCOPE_INPUT,
++                    0,
++                    (&format as *const AudioStreamBasicDescription).cast(),
++                    size_of::<AudioStreamBasicDescription>() as u32,
++                ),
++                AudioUnitSetProperty(
++                    unit,
++                    K_AUDIO_UNIT_PROPERTY_SET_RENDER_CALLBACK,
++                    K_AUDIO_UNIT_SCOPE_INPUT,
++                    0,
++                    (&callback as *const AURenderCallbackStruct).cast(),
++                    size_of::<AURenderCallbackStruct>() as u32,
++                ),
++                AudioUnitInitialize(unit),
++            ];
++            if let Some(s) = status.iter().find(|s| **s != 0) {
++                error!("stream {stream_id}: setting up the output unit failed ({s})");
++                return Err(Error::UnexpectedAudioBackendConfiguration);
++            }
++            debug!(
++                "stream {stream_id}: output unit at {} Hz, {} channels, {} bits",
++                format.sample_rate, format.channels_per_frame, format.bits_per_channel
++            );
++            Ok(Some(made))
++        }
++    }
++
++    /// The input queue for a capture stream, started.
++    fn open_input(&self, stream_id: u32) -> Result<Unit> {
++        let (format, period) = {
++            let streams = self.streams.read().unwrap();
++            let st = &streams[stream_id as usize];
++            (stream_format(st)?, u32::from(st.params.period_bytes))
++        };
++        // A period, or 10 ms if the guest gave none, per buffer.
++        // Long guest periods span several callbacks. Bound the host
++        // buffer size so an active input always makes visible progress.
++        let frame = format.bytes_per_frame;
++        let size = if period > 0 {
++            period.min((format.sample_rate as u32 / 50) * frame)
++        } else {
++            (format.sample_rate as u32 / 100) * frame
++        };
++        let context = Box::into_raw(Box::new(RenderContext {
++            health: Health::new(Direction::Input),
++            streams: self.streams.clone(),
++            stream_id: stream_id as usize,
++        }));
++        let mut queue: AudioQueueRef = ptr::null_mut();
++        // SAFETY: plain Core Audio calls with valid pointers; on failure the
++        // queue made so far is disposed of by Unit's drop.
++        unsafe {
++            let status = AudioQueueNewInput(
++                &format,
++                capture,
++                context.cast(),
++                ptr::null(),
++                ptr::null(),
++                0,
++                &mut queue,
++            );
++            if status != 0 {
++                drop(Box::from_raw(context));
++                error!("stream {stream_id}: no input queue ({status})");
++                return Err(Error::UnexpectedAudioBackendConfiguration);
++            }
++            let unit = Unit::Input { queue, context };
++            for _ in 0..3 {
++                let mut buffer = ptr::null_mut();
++                let status = AudioQueueAllocateBuffer(queue, size, &mut buffer);
++                let status = if status == 0 {
++                    AudioQueueEnqueueBuffer(queue, buffer, 0, ptr::null())
++                } else {
++                    status
++                };
++                if status != 0 {
++                    error!("stream {stream_id}: input buffers failed ({status})");
++                    return Err(Error::UnexpectedAudioBackendConfiguration);
++                }
++            }
++            let status = AudioQueueStart(queue, ptr::null());
++            if status != 0 {
++                error!("stream {stream_id}: starting the input queue failed ({status})");
++                return Err(Error::UnexpectedAudioBackendConfiguration);
++            }
++            debug!(
++                "stream {stream_id}: input queue at {} Hz, {} channels, {} bits, {size} bytes a buffer",
++                format.sample_rate, format.channels_per_frame, format.bits_per_channel
++            );
++            Ok(unit)
++        }
++    }
++}
++
++/// Copies what the microphone recorded into the stream's buffers, in order,
++/// giving each back to the guest once full; what finds no buffer is
++/// dropped. Then hands the queue its buffer back.
++unsafe extern "C" fn capture(
++    user_data: *mut c_void,
++    queue: AudioQueueRef,
++    buffer: *mut AudioQueueBuffer,
++    _start_time: *const c_void,
++    _number_packet_descriptions: u32,
++    _packet_descs: *const c_void,
++) {
++    // SAFETY: Core Audio passes the context set with the queue, which
++    // outlives it, and one of the queue's buffers, holding
++    // audio_data_byte_size bytes.
++    let (context, b) = unsafe { (&*(user_data as *const RenderContext), &*buffer) };
++    // Empty callbacks during a route change are not progress. Return
++    // the buffer so the queue can recover, but let the watchdog expire
++    // if no actual PCM frames arrive.
++    if b.audio_data_byte_size == 0 || b.audio_data.is_null() {
++        // SAFETY: this buffer belongs to the calling queue.
++        unsafe { AudioQueueEnqueueBuffer(queue, buffer, 0, ptr::null()) };
++        return;
++    }
++    // SAFETY: the queue supplies audio_data_byte_size bytes as above.
++    let data = unsafe { std::slice::from_raw_parts(b.audio_data.cast::<u8>(), b.audio_data_byte_size as usize) };
++    context.health.active.store(true, Ordering::Relaxed);
++    if let Ok(mut streams) = context.streams.write() {
++        if let Some(st) = streams.get_mut(context.stream_id) {
++            let mut start = 0;
++            while start < data.len() {
++                let Some(b) = st.buffers.front_mut() else {
++                    break;
++                };
++                let avail = (b.desc_len() as usize).saturating_sub(b.pos);
++                let n = avail.min(data.len() - start);
++                if n > 0 {
++                    match b.write_input(&data[start..start + n]) {
++                        Ok(w) if w > 0 => start += w as usize,
++                        _ => {
++                            error!("failed to write a buffer to the guest");
++                            break;
++                        }
++                    }
++                }
++                if b.pos >= b.desc_len() as usize {
++                    // Dropping the buffer gives it back to the guest.
++                    st.buffers.pop_front();
++                }
++            }
++        }
++    }
++    // SAFETY: the buffer came from this queue. Enqueueing fails harmlessly
++    // once the queue is stopping.
++    unsafe { AudioQueueEnqueueBuffer(queue, buffer, 0, ptr::null()) };
++}
++
++/// The guest's PCM layout as Core Audio's, interleaved.
++fn stream_format(st: &Stream) -> Result<AudioStreamBasicDescription> {
++    let p = &st.params;
++    let channels = u32::from(p.channels);
++    let (bits, container, flags) = match p.format {
++        VIRTIO_SND_PCM_FMT_U8 => (8, 1, K_AUDIO_FORMAT_FLAG_IS_PACKED),
++        VIRTIO_SND_PCM_FMT_S16 => (
++            16,
++            2,
++            K_AUDIO_FORMAT_FLAG_IS_SIGNED_INTEGER | K_AUDIO_FORMAT_FLAG_IS_PACKED,
++        ),
++        // 24 bits in the low bytes of 32.
++        VIRTIO_SND_PCM_FMT_S24 => (24, 4, K_AUDIO_FORMAT_FLAG_IS_SIGNED_INTEGER),
++        VIRTIO_SND_PCM_FMT_S32 => (
++            32,
++            4,
++            K_AUDIO_FORMAT_FLAG_IS_SIGNED_INTEGER | K_AUDIO_FORMAT_FLAG_IS_PACKED,
++        ),
++        f => {
++            error!("unsupported PCM format {f}");
++            return Err(Error::UnexpectedAudioBackendConfiguration);
++        }
++    };
++    let rate = match p.rate {
++        VIRTIO_SND_PCM_RATE_5512 => 5512,
++        VIRTIO_SND_PCM_RATE_8000 => 8000,
++        VIRTIO_SND_PCM_RATE_11025 => 11025,
++        VIRTIO_SND_PCM_RATE_16000 => 16000,
++        VIRTIO_SND_PCM_RATE_22050 => 22050,
++        VIRTIO_SND_PCM_RATE_32000 => 32000,
++        VIRTIO_SND_PCM_RATE_44100 => 44100,
++        VIRTIO_SND_PCM_RATE_48000 => 48000,
++        VIRTIO_SND_PCM_RATE_64000 => 64000,
++        VIRTIO_SND_PCM_RATE_88200 => 88200,
++        VIRTIO_SND_PCM_RATE_96000 => 96000,
++        VIRTIO_SND_PCM_RATE_176400 => 176400,
++        VIRTIO_SND_PCM_RATE_192000 => 192000,
++        VIRTIO_SND_PCM_RATE_384000 => 384000,
++        r => {
++            error!("unsupported PCM rate {r}");
++            return Err(Error::UnexpectedAudioBackendConfiguration);
++        }
++    };
++    if channels == 0 {
++        return Err(Error::ChannelNotSupported(p.channels));
++    }
++    Ok(AudioStreamBasicDescription {
++        sample_rate: f64::from(rate),
++        format_id: K_AUDIO_FORMAT_LINEAR_PCM,
++        format_flags: flags,
++        bytes_per_packet: container * channels,
++        frames_per_packet: 1,
++        bytes_per_frame: container * channels,
++        channels_per_frame: channels,
++        bits_per_channel: bits,
++        reserved: 0,
++    })
++}
++
++/// Fills Core Audio's buffer from the stream's, in order, and with silence
++/// past what the guest has queued.
++unsafe extern "C" fn render(
++    ref_con: *mut c_void,
++    _action_flags: *mut u32,
++    _time_stamp: *const c_void,
++    _bus_number: u32,
++    _number_frames: u32,
++    data: *mut AudioBufferList,
++) -> OSStatus {
++    // A callback without an output buffer must not keep a stale
++    // route alive or create a Rust slice from a null data pointer.
++    // SAFETY: a non-null list passed by Core Audio has a count field.
++    if data.is_null() || unsafe { (*data).number_buffers } == 0 {
++        return 0;
++    }
++    // SAFETY: the context outlives the unit and the list has a buffer.
++    let (context, out) = unsafe { (&*(ref_con as *const RenderContext), &mut (*data).buffers[0]) };
++    if out.data_byte_size == 0 || out.data.is_null() {
++        return 0;
++    }
++    // SAFETY: the buffer is data_byte_size bytes long.
++    let out = unsafe { std::slice::from_raw_parts_mut(out.data.cast::<u8>(), out.data_byte_size as usize) };
++    let mut filled = 0;
++    // The worker holds the streams only to queue or complete a buffer, and
++    // nothing holds them while waiting on a unit, so waiting here is short.
++    context.health.active.store(true, Ordering::Relaxed);
++    if let Ok(mut streams) = context.streams.write() {
++        if let Some(st) = streams.get_mut(context.stream_id) {
++            while filled < out.len() {
++                let Some(buffer) = st.buffers.front_mut() else {
++                    break;
++                };
++                let avail = (buffer.desc_len() as usize).saturating_sub(buffer.pos);
++                let n = avail.min(out.len() - filled);
++                if n > 0 {
++                    if buffer.read_output(&mut out[filled..filled + n]).is_err() {
++                        error!("failed to read a buffer from the guest");
++                        break;
++                    }
++                    buffer.pos += n;
++                    filled += n;
++                }
++                if buffer.pos >= buffer.desc_len() as usize {
++                    // Dropping the buffer gives it back to the guest.
++                    st.buffers.pop_front();
++                }
++            }
++        }
++    }
++    out[filled..].fill(0);
++    0
++}
++
++impl AudioBackend for CoreAudioBackend {
++    fn write(&self, stream_id: u32) -> Result<()> {
++        let streams = self.streams.read().unwrap();
++        let state = streams[stream_id as usize].state;
++        if !matches!(state, PCMState::Start | PCMState::Prepare) {
++            return Err(Error::Stream(crate::virtio::snd::stream::Error::InvalidState(
++                "write", state,
++            )));
++        }
++        Ok(())
++    }
++
++    fn read(&self, stream_id: u32) -> Result<()> {
++        let streams = self.streams.read().unwrap();
++        let state = streams[stream_id as usize].state;
++        if !matches!(state, PCMState::Start | PCMState::Prepare) {
++            return Err(Error::Stream(crate::virtio::snd::stream::Error::InvalidState(
++                "read", state,
++            )));
++        }
++        Ok(())
++    }
++
++    fn set_parameters(&self, stream_id: u32, request: VirtioSndPcmSetParams) -> Result<()> {
++        let mut streams = self.streams.write().unwrap();
++        let st = streams
++            .get_mut(stream_id as usize)
++            .ok_or(Error::StreamWithIdNotFound(stream_id))?;
++        if request.format >= 64
++            || request.rate >= 64
++            || !(st.channels_min..=st.channels_max).contains(&request.channels)
++            || !st.supports_format(request.format)
++            || !st.supports_rate(request.rate)
++        {
++            return Err(Error::UnexpectedAudioBackendConfiguration);
++        }
++        if let Err(err) = st.state.set_parameters() {
++            error!("Stream {stream_id} set_parameters {err}");
++            return Err(Error::Stream(err));
++        }
++        st.params.features = request.features;
++        st.params.buffer_bytes = request.buffer_bytes;
++        st.params.period_bytes = request.period_bytes;
++        st.params.channels = request.channels;
++        st.params.format = request.format;
++        st.params.rate = request.rate;
++        Ok(())
++    }
++
++    fn prepare(&self, stream_id: u32) -> Result<()> {
++        self.transition(stream_id, PCMState::prepare, || {
++            if let Some(unit) = self.open(stream_id)? {
++                self.units.lock().unwrap().insert(stream_id, unit);
++            }
++            Ok(())
++        })
++    }
++
++    fn release(&self, stream_id: u32) -> Result<()> {
++        self.transition(stream_id, PCMState::release, || {
++            self.units.lock().unwrap().remove(&stream_id);
++            Ok(())
++        })?;
++        let buffers = std::mem::take(&mut self.streams.write().unwrap()[stream_id as usize].buffers);
++        drop(buffers);
++        Ok(())
++    }
++
++    fn start(&self, stream_id: u32) -> Result<()> {
++        self.transition(stream_id, PCMState::start, || {
++            let direction = self.streams.read().unwrap()[stream_id as usize].direction;
++            self.activate(stream_id, direction)
++        })
++    }
++
++    fn stop(&self, stream_id: u32) -> Result<()> {
++        self.transition(stream_id, PCMState::stop, || {
++            let mut units = self.units.lock().unwrap();
++            if let Some(Unit::Output { unit, .. }) = units.get(&stream_id) {
++                // SAFETY: the worker owns the live unit. Discard a broken
++                // unit so START reopens it after sleep or unplug.
++                if unsafe { AudioOutputUnitStop(*unit) } == 0 {
++                    return Ok(());
++                }
++            }
++            // Never retain an input queue between recordings.
++            units.remove(&stream_id);
++            Ok(())
++        })
++    }
++
++    fn check_devices(&self) {
++        let count = self.streams.read().unwrap().len();
++        for index in 0..count {
++            let id = index as u32;
++            let direction = {
++                let streams = self.streams.read().unwrap();
++                if streams[index].state != PCMState::Start {
++                    continue;
++                }
++                streams[index].direction
++            };
++            // The input queue can remain active even without callbacks.
++            // Release it on revocation and suppress retries while denied.
++            // Leave the guest able to STOP and RELEASE normally.
++            if direction == Direction::Input && !(self.microphone_allowed)() {
++                self.units.lock().unwrap().remove(&id);
++                continue;
++            }
++            let device = default_device(direction);
++            {
++                let mut units = self.units.lock().unwrap();
++                if units.get(&id).is_some_and(|unit| !unit.health().stalled(device)) {
++                    continue;
++                }
++                // Stop the old callbacks before starting the replacement.
++                // Keep guest buffers and offsets intact through the switch.
++                units.remove(&id);
++            }
++            if device.is_some_and(|id| id != 0) {
++                if let Err(err) = self.activate(id, direction) {
++                    error!("stream {id}: reopening device failed: {err}");
++                }
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn backend() -> CoreAudioBackend {
++        CoreAudioBackend::new(Arc::new(RwLock::new(vec![Stream::default()])))
++    }
++
++    #[test]
++    fn failed_operations_keep_the_previous_state() {
++        let b = backend();
++        let fail = || Err(Error::MissingAudioBackend);
++        assert!(b.transition(0, PCMState::prepare, fail).is_err());
++        assert_eq!(b.streams.read().unwrap()[0].state, PCMState::SetParameters);
++        b.transition(0, PCMState::prepare, || Ok(())).unwrap();
++        assert!(b.transition(0, PCMState::start, fail).is_err());
++        assert_eq!(b.streams.read().unwrap()[0].state, PCMState::Prepare);
++        b.transition(0, PCMState::start, || Ok(())).unwrap();
++        assert!(b.transition(0, PCMState::start, || panic!("duplicate start")).is_err());
++        b.stop(0).unwrap();
++        assert!(b.transition(0, PCMState::start, fail).is_err());
++        assert_eq!(b.streams.read().unwrap()[0].state, PCMState::Stop);
++        b.release(0).unwrap();
++    }
++
++    #[test]
++    fn rejected_params_leave_the_stream_prepared() {
++        let b = backend();
++        b.transition(0, PCMState::prepare, || Ok(())).unwrap();
++        let invalid = VirtioSndPcmSetParams {
++            channels: 2,
++            format: u8::MAX,
++            ..Default::default()
++        };
++        assert!(b.set_parameters(0, invalid).is_err());
++        assert_eq!(b.streams.read().unwrap()[0].state, PCMState::Prepare);
++        b.release(0).unwrap();
++    }
++
++    #[test]
++    fn microphone_denial_does_not_open_or_reopen_capture() {
++        let mut b = backend();
++        b.microphone_allowed = || false;
++        b.streams.write().unwrap()[0].direction = Direction::Input;
++        b.prepare(0).unwrap();
++        assert!(matches!(b.start(0), Err(Error::UnexpectedAudioBackendError(_))));
++        assert_eq!(b.streams.read().unwrap()[0].state, PCMState::Prepare);
++        // Model a previously running stream whose route has disappeared.
++        b.transition(0, PCMState::start, || Ok(())).unwrap();
++        b.check_devices();
++        assert!(b.units.lock().unwrap().is_empty());
++        b.stop(0).unwrap();
++        b.release(0).unwrap();
++    }
++
++    #[test]
++    fn unknown_route_recovers_once_a_device_is_known() {
++        let h = Health {
++            device: None,
++            active: AtomicBool::new(true),
++        };
++        assert!(!h.changed(None));
++        assert!(h.changed(Some(5)));
++        assert!(h.changed(Some(0)));
++    }
++
++    #[test]
++    fn empty_output_callbacks_do_not_mask_a_stalled_route() {
++        let mut context = RenderContext {
++            health: Health {
++                device: Some(5),
++                active: AtomicBool::new(true),
++            },
++            streams: Arc::new(RwLock::new(Vec::new())),
++            stream_id: 0,
++        };
++        let mut list = AudioBufferList {
++            number_buffers: 1,
++            buffers: [AudioBuffer {
++                number_channels: 2,
++                data_byte_size: 0,
++                data: ptr::null_mut(),
++            }],
++        };
++        let ctx = ptr::addr_of_mut!(context).cast();
++        assert!(!context.health.stalled(Some(5)));
++        // SAFETY: the context and list remain valid throughout render.
++        unsafe { render(ctx, ptr::null_mut(), ptr::null(), 0, 0, &mut list) };
++        assert!(context.health.stalled(Some(5)));
++        let mut pcm = [1u8; 4];
++        list.buffers[0].data = pcm.as_mut_ptr().cast();
++        list.buffers[0].data_byte_size = pcm.len() as u32;
++        // SAFETY: the output now points at four writable bytes.
++        unsafe { render(ctx, ptr::null_mut(), ptr::null(), 0, 1, &mut list) };
++        assert!(!context.health.stalled(Some(5)));
++        assert_eq!(pcm, [0; 4]);
++    }
++
++    #[test]
++    fn detect_stalled_callback_and_device_switch() {
++        let h = Health {
++            device: Some(5),
++            active: AtomicBool::new(true),
++        };
++        assert!(!h.stalled(Some(5)));
++        h.active.store(true, Ordering::Relaxed);
++        assert!(!h.stalled(None));
++        assert!(h.stalled(Some(5)));
++        h.active.store(true, Ordering::Relaxed);
++        assert!(h.stalled(Some(6)));
++    }
++
++    #[test]
++    #[ignore = "requires a Mac with a default output device"]
++    fn rebuild_silent_output_after_loss() {
++        let b = backend();
++        b.prepare(0).unwrap();
++        b.start(0).unwrap();
++        for _ in 0..2 {
++            b.units.lock().unwrap().remove(&0);
++            b.check_devices();
++            b.units.lock().unwrap()[&0]
++                .health()
++                .active
++                .store(false, Ordering::Relaxed);
++            std::thread::sleep(std::time::Duration::from_millis(250));
++            assert!(b.units.lock().unwrap()[&0].health().active.load(Ordering::Relaxed));
++        }
++        b.stop(0).unwrap();
++        b.release(0).unwrap();
++        b.check_devices();
++        assert!(b.units.lock().unwrap().is_empty());
++    }
++}
+diff --git a/src/devices/src/virtio/snd/device.rs b/src/devices/src/virtio/snd/device.rs
+new file mode 100644
+index 0000000..56df2e9
+--- /dev/null
++++ b/src/devices/src/virtio/snd/device.rs
+@@ -0,0 +1,142 @@
++use std::io::Write;
++use std::thread::JoinHandle;
++
++use utils::eventfd::EventFd;
++use vm_memory::{ByteValued, GuestMemoryMmap};
++
++use super::super::{ActivateError, ActivateResult, DeviceQueue, QueueConfig, VirtioDevice};
++use super::virtio_sound::VirtioSoundConfig;
++use super::worker::SndWorker;
++use super::{Error, defs, defs::uapi};
++
++use crate::virtio::{DeviceState, InterruptTransport};
++
++// Supported features.
++pub(crate) const AVAIL_FEATURES: u64 = 1 << uapi::VIRTIO_F_VERSION_1 as u64;
++
++pub struct Snd {
++    pub(crate) avail_features: u64,
++    pub(crate) acked_features: u64,
++    pub(crate) device_state: DeviceState,
++    worker_thread: Option<JoinHandle<()>>,
++    worker_stopfd: EventFd,
++}
++
++impl Snd {
++    pub fn new() -> super::Result<Snd> {
++        Ok(Snd {
++            avail_features: AVAIL_FEATURES,
++            acked_features: 0,
++            device_state: DeviceState::Inactive,
++            worker_thread: None,
++            worker_stopfd: EventFd::new(utils::eventfd::EFD_NONBLOCK).map_err(Error::EventFdCreate)?,
++        })
++    }
++}
++
++impl VirtioDevice for Snd {
++    fn avail_features(&self) -> u64 {
++        self.avail_features
++    }
++
++    fn acked_features(&self) -> u64 {
++        self.acked_features
++    }
++
++    fn set_acked_features(&mut self, acked_features: u64) {
++        self.acked_features = acked_features
++    }
++
++    fn device_type(&self) -> u32 {
++        uapi::VIRTIO_ID_SND
++    }
++
++    fn device_name(&self) -> &str {
++        "snd"
++    }
++
++    fn queue_config(&self) -> &[QueueConfig] {
++        &defs::QUEUE_CONFIG
++    }
++
++    fn config_len(&self) -> Option<u32> {
++        Some(size_of::<VirtioSoundConfig>() as u32)
++    }
++
++    fn read_config(&self, offset: u64, mut data: &mut [u8]) {
++        let config = VirtioSoundConfig {
++            jacks: 0.into(),
++            streams: 2.into(),
++            chmaps: 1.into(),
++        };
++
++        let config_slice = config.as_slice();
++        let config_len = config_slice.len() as u64;
++        if offset >= config_len {
++            error!("Failed to read config space");
++            return;
++        }
++        if let Some(end) = offset.checked_add(data.len() as u64) {
++            // This write can't fail, offset and end are checked against config_len.
++            data.write_all(&config_slice[offset as usize..std::cmp::min(end, config_len) as usize])
++                .unwrap();
++        }
++    }
++
++    fn write_config(&mut self, offset: u64, data: &[u8]) {
++        warn!(
++            "snd: guest driver attempted to write device config (offset={:x}, len={:x})",
++            offset,
++            data.len()
++        );
++    }
++
++    fn activate(
++        &mut self,
++        mem: GuestMemoryMmap,
++        interrupt: InterruptTransport,
++        queues: Vec<DeviceQueue>,
++    ) -> ActivateResult {
++        if self.worker_thread.is_some() {
++            return Err(ActivateError::BadActivate);
++        }
++
++        if queues.len() != defs::NUM_QUEUES {
++            error!(
++                "Cannot perform activate. Expected {} queue(s), got {}",
++                defs::NUM_QUEUES,
++                queues.len()
++            );
++            return Err(ActivateError::BadActivate);
++        }
++
++        let stop = self.worker_stopfd.try_clone().map_err(ActivateError::EpollCtl)?;
++        let worker = SndWorker::new(queues, interrupt.clone(), mem.clone(), stop);
++        self.worker_thread = Some(worker.run().map_err(ActivateError::EpollCtl)?);
++        self.device_state = DeviceState::Activated(mem, interrupt);
++
++        Ok(())
++    }
++
++    fn is_activated(&self) -> bool {
++        self.device_state.is_activated()
++    }
++
++    fn reset(&mut self) -> bool {
++        if let Some(worker) = self.worker_thread.take() {
++            let _ = self.worker_stopfd.write(1);
++            if let Err(e) = worker.join() {
++                error!("error waiting for worker thread: {e:?}");
++            }
++        }
++        self.acked_features = 0;
++        self.device_state = DeviceState::Inactive;
++        true
++    }
++}
++
++impl Drop for Snd {
++    fn drop(&mut self) {
++        self.reset();
++    }
++}
+diff --git a/src/devices/src/virtio/snd/mod.rs b/src/devices/src/virtio/snd/mod.rs
+new file mode 100644
+index 0000000..9463c1b
+--- /dev/null
++++ b/src/devices/src/virtio/snd/mod.rs
+@@ -0,0 +1,293 @@
++use std::{
++    io::Error as IoError,
++    sync::{Arc, Mutex},
++};
++
++mod audio_backends;
++mod device;
++pub mod stream;
++#[allow(dead_code)]
++mod virtio_sound;
++mod worker;
++
++use thiserror::Error as ThisError;
++use vm_memory::{ByteValued, Bytes, GuestAddress, GuestMemoryMmap};
++
++pub use self::device::Snd;
++pub use stream::Stream;
++use virtio_sound::*;
++
++use super::{Descriptor, InterruptTransport, Queue};
++use crate::virtio::snd::virtio_sound::{VirtioSoundHeader, VirtioSoundPcmStatus};
++
++mod defs {
++    use super::super::QueueConfig;
++    use super::virtio_sound::*;
++
++    pub const NUM_QUEUES: usize = 4;
++    pub const CTL_INDEX: usize = 0;
++    pub const EVT_INDEX: usize = 1;
++    pub const TXQ_INDEX: usize = 2;
++    pub const RXQ_INDEX: usize = 3;
++    pub const QUEUE_INDEXES: [usize; 4] = [CTL_INDEX, EVT_INDEX, TXQ_INDEX, RXQ_INDEX];
++
++    const QUEUE_SIZE: u16 = 256;
++    pub static QUEUE_CONFIG: [QueueConfig; NUM_QUEUES] = [QueueConfig::new(QUEUE_SIZE); NUM_QUEUES];
++
++    pub const SUPPORTED_FORMATS: u64 = (1 << VIRTIO_SND_PCM_FMT_U8)
++        | (1 << VIRTIO_SND_PCM_FMT_S16)
++        | (1 << VIRTIO_SND_PCM_FMT_S24)
++        | (1 << VIRTIO_SND_PCM_FMT_S32);
++
++    pub const SUPPORTED_RATES: u64 = (1 << VIRTIO_SND_PCM_RATE_8000)
++        | (1 << VIRTIO_SND_PCM_RATE_11025)
++        | (1 << VIRTIO_SND_PCM_RATE_16000)
++        | (1 << VIRTIO_SND_PCM_RATE_22050)
++        | (1 << VIRTIO_SND_PCM_RATE_32000)
++        | (1 << VIRTIO_SND_PCM_RATE_44100)
++        | (1 << VIRTIO_SND_PCM_RATE_48000);
++
++    pub mod uapi {
++        pub const VIRTIO_F_VERSION_1: u32 = 32;
++        pub const VIRTIO_ID_SND: u32 = 25;
++    }
++}
++
++pub type Result<T> = std::result::Result<T, Error>;
++
++/// Stream direction.
++///
++/// Equivalent to `VIRTIO_SND_D_OUTPUT` and `VIRTIO_SND_D_INPUT`.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++#[repr(u8)]
++pub enum Direction {
++    /// [`VIRTIO_SND_D_OUTPUT`](crate::virtio_sound::VIRTIO_SND_D_OUTPUT)
++    Output = VIRTIO_SND_D_OUTPUT,
++    /// [`VIRTIO_SND_D_INPUT`](crate::virtio_sound::VIRTIO_SND_D_INPUT)
++    Input = VIRTIO_SND_D_INPUT,
++}
++
++impl TryFrom<u8> for Direction {
++    type Error = Error;
++
++    fn try_from(val: u8) -> std::result::Result<Self, Self::Error> {
++        Ok(match val {
++            virtio_sound::VIRTIO_SND_D_OUTPUT => Self::Output,
++            virtio_sound::VIRTIO_SND_D_INPUT => Self::Input,
++            other => return Err(Error::InvalidMessageValue(stringify!(Direction), other.into())),
++        })
++    }
++}
++
++/// Custom error types
++#[derive(Debug, ThisError)]
++pub enum Error {
++    #[error("Notification send failed")]
++    SendNotificationFailed,
++    #[error("Descriptor not found")]
++    DescriptorNotFound,
++    #[error("Descriptor read failed")]
++    DescriptorReadFailed,
++    #[error("Descriptor write failed")]
++    DescriptorWriteFailed,
++    #[error("Failed to handle event other than EPOLLIN event")]
++    HandleEventNotEpollIn,
++    #[error("Failed to handle unknown event with id {0}")]
++    HandleUnknownEvent(u16),
++    #[error("Invalid control message code {0}")]
++    InvalidControlMessage(u32),
++    #[error("Invalid value in {0}: {1}")]
++    InvalidMessageValue(&'static str, u16),
++    #[error("Failed to create a new EventFd")]
++    EventFdCreate(IoError),
++    #[error("Request missing data buffer")]
++    SoundReqMissingData,
++    #[error("Audio backend not supported")]
++    AudioBackendNotSupported,
++    #[error("Audio backend unexpected error: {0}")]
++    UnexpectedAudioBackendError(String),
++    #[error("Audio backend configuration not supported")]
++    UnexpectedAudioBackendConfiguration,
++    #[error("No memory configured")]
++    NoMemoryConfigured,
++    #[error("Invalid virtio_snd_hdr size, expected: {0}, found: {1}")]
++    UnexpectedSoundHeaderSize(usize, u32),
++    #[error("Received unexpected write only descriptor at index {0}")]
++    UnexpectedWriteOnlyDescriptor(usize),
++    #[error("Received unexpected readable descriptor at index {0}")]
++    UnexpectedReadableDescriptor(usize),
++    #[error("Invalid descriptor count {0}")]
++    UnexpectedDescriptorCount(usize),
++    #[error("Invalid descriptor size, expected: {0}, found: {1}")]
++    UnexpectedDescriptorSize(usize, u32),
++    #[error("Protocol or device error: {0}")]
++    Stream(stream::Error),
++    #[error("Stream with id {0} not found")]
++    StreamWithIdNotFound(u32),
++    #[error("Channel number not supported: {0}")]
++    ChannelNotSupported(u8),
++    #[error("No audio backend in present")]
++    MissingAudioBackend,
++}
++
++impl From<Error> for IoError {
++    fn from(e: Error) -> Self {
++        Self::other(e)
++    }
++}
++
++impl From<stream::Error> for Error {
++    fn from(val: stream::Error) -> Self {
++        Self::Stream(val)
++    }
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub struct InvalidControlMessage(u32);
++
++impl std::fmt::Display for InvalidControlMessage {
++    fn fmt(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
++        write!(fmt, "Invalid control message code {}", self.0)
++    }
++}
++
++impl From<InvalidControlMessage> for Error {
++    fn from(val: InvalidControlMessage) -> Self {
++        Self::InvalidControlMessage(val.0)
++    }
++}
++
++impl std::error::Error for InvalidControlMessage {}
++
++pub struct Vring {
++    mem: GuestMemoryMmap,
++    queue: Queue,
++    interrupt: InterruptTransport,
++}
++
++impl Vring {
++    pub fn signal_used_queue(&self) {
++        debug!("snd: raising IRQ");
++        if let Err(e) = self.interrupt.try_signal_used_queue() {
++            warn!("Failed to signal queue: {e:?}");
++        }
++    }
++}
++
++#[derive(Copy, Debug, Clone, Eq, PartialEq)]
++#[repr(u32)]
++pub enum ControlMessageKind {
++    JackInfo = 1,
++    JackRemap = 2,
++    PcmInfo = 0x0100,
++    PcmSetParams = 0x0101,
++    PcmPrepare = 0x0102,
++    PcmRelease = 0x0103,
++    PcmStart = 0x0104,
++    PcmStop = 0x0105,
++    ChmapInfo = 0x0200,
++}
++
++impl TryFrom<u32> for ControlMessageKind {
++    type Error = InvalidControlMessage;
++
++    fn try_from(val: u32) -> std::result::Result<Self, Self::Error> {
++        Ok(match val {
++            VIRTIO_SND_R_JACK_INFO => Self::JackInfo,
++            VIRTIO_SND_R_JACK_REMAP => Self::JackRemap,
++            VIRTIO_SND_R_PCM_INFO => Self::PcmInfo,
++            VIRTIO_SND_R_PCM_SET_PARAMS => Self::PcmSetParams,
++            VIRTIO_SND_R_PCM_PREPARE => Self::PcmPrepare,
++            VIRTIO_SND_R_PCM_RELEASE => Self::PcmRelease,
++            VIRTIO_SND_R_PCM_START => Self::PcmStart,
++            VIRTIO_SND_R_PCM_STOP => Self::PcmStop,
++            VIRTIO_SND_R_CHMAP_INFO => Self::ChmapInfo,
++            other => return Err(InvalidControlMessage(other)),
++        })
++    }
++}
++
++pub struct ControlMessage {
++    pub kind: ControlMessageKind,
++    pub code: u32,
++    pub desc_addr: GuestAddress,
++    pub head_index: u16,
++    pub vring: Arc<Mutex<Vring>>,
++}
++
++impl std::fmt::Debug for ControlMessage {
++    fn fmt(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
++        fmt.debug_struct(stringify!(ControlMessage))
++            .field("kind", &self.kind)
++            .field("code", &self.code)
++            .finish()
++    }
++}
++
++impl Drop for ControlMessage {
++    fn drop(&mut self) {
++        debug!(
++            "dropping ControlMessage {:?} reply = {}",
++            self.kind,
++            match self.code {
++                virtio_sound::VIRTIO_SND_S_OK => "VIRTIO_SND_S_OK",
++                virtio_sound::VIRTIO_SND_S_BAD_MSG => "VIRTIO_SND_S_BAD_MSG",
++                virtio_sound::VIRTIO_SND_S_NOT_SUPP => "VIRTIO_SND_S_NOT_SUPP",
++                virtio_sound::VIRTIO_SND_S_IO_ERR => "VIRTIO_SND_S_IO_ERR",
++                _ => "other",
++            }
++        );
++        let resp = VirtioSoundHeader { code: self.code.into() };
++
++        let mut vring = self.vring.lock().unwrap();
++        let mem = vring.mem.clone();
++
++        if let Err(err) = vring.mem.write_obj(resp, self.desc_addr) {
++            log::error!("Error::DescriptorWriteFailed: {err}");
++            return;
++        }
++        if let Err(err) = vring
++            .queue
++            .add_used(&mem, self.head_index, resp.as_slice().len() as u32)
++        {
++            log::error!("Error adding used descriptors: {err}");
++            return;
++        }
++        vring.signal_used_queue();
++    }
++}
++
++pub struct IOMessage {
++    status: std::sync::atomic::AtomicU32,
++    pub used_len: std::sync::atomic::AtomicU32,
++    pub latency_bytes: std::sync::atomic::AtomicU32,
++
++    head_index: u16,
++    response_descriptor: Descriptor,
++    vring: Arc<Mutex<Vring>>,
++}
++
++impl Drop for IOMessage {
++    fn drop(&mut self) {
++        let resp = VirtioSoundPcmStatus {
++            status: self.status.load(std::sync::atomic::Ordering::SeqCst).into(),
++            latency_bytes: self.latency_bytes.load(std::sync::atomic::Ordering::SeqCst).into(),
++        };
++        let used_len: u32 = self.used_len.load(std::sync::atomic::Ordering::SeqCst);
++        log::trace!("dropping IOMessage {resp:?}");
++
++        let mut vring = self.vring.lock().unwrap();
++        let mem = vring.mem.clone();
++        if let Err(err) = mem.write_obj(resp, GuestAddress(self.response_descriptor.addr)) {
++            log::error!("Error::DescriptorWriteFailed: {err}");
++            return;
++        }
++        if let Err(err) = vring
++            .queue
++            .add_used(&mem, self.head_index, resp.as_slice().len() as u32 + used_len)
++        {
++            log::error!("Couldn't add used bytes count to vring: {err}");
++        }
++        vring.signal_used_queue();
++    }
++}
+diff --git a/src/devices/src/virtio/snd/stream.rs b/src/devices/src/virtio/snd/stream.rs
+new file mode 100644
+index 0000000..cec358c
+--- /dev/null
++++ b/src/devices/src/virtio/snd/stream.rs
+@@ -0,0 +1,342 @@
++// Manos Pitsidianakis <manos.pitsidianakis@linaro.org>
++// SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
++
++use std::{collections::VecDeque, sync::Arc};
++
++use thiserror::Error as ThisError;
++use vm_memory::{Address, Bytes, GuestAddress, Le32, Le64};
++
++use super::super::Descriptor;
++use super::defs::{SUPPORTED_FORMATS, SUPPORTED_RATES};
++use super::{Direction, IOMessage, virtio_sound::*};
++
++/// Stream errors.
++#[derive(Debug, ThisError, PartialEq, Eq)]
++pub enum Error {
++    #[error("Guest driver request {0} in an invalid stream state {1}")]
++    InvalidState(&'static str, PCMState),
++    #[error("Guest driver request an invalid stream state transition from {0} to {1}.")]
++    InvalidStateTransition(PCMState, PCMState),
++    #[error("Guest requested an invalid stream id: {0}")]
++    InvalidStreamId(u32),
++    #[error("Descriptor read failed")]
++    DescriptorReadFailed,
++    #[error("Descriptor write failed")]
++    DescriptorWriteFailed,
++    #[error("Could not disconnect stream")]
++    CouldNotDisconnectStream,
++}
++
++type Result<T> = std::result::Result<T, Error>;
++
++/// PCM stream state machine.
++///
++/// ## 5.14.6.6.1 PCM Command Lifecycle
++///
++/// A PCM stream has the following command lifecycle:
++///
++/// - `SET PARAMETERS`
++///
++///   The driver negotiates the stream parameters (format, transport, etc) with
++///   the device.
++///
++///   Possible valid transitions: `SET PARAMETERS`, `PREPARE`.
++///
++/// - `PREPARE`
++///
++///   The device prepares the stream (allocates resources, etc).
++///
++///   Possible valid transitions: `SET PARAMETERS`, `PREPARE`, `START`,
++///   `RELEASE`.   Output only: the driver transfers data for pre-buffing.
++///
++/// - `START`
++///
++///   The device starts the stream (unmute, putting into running state, etc).
++///
++///   Possible valid transitions: `STOP`.
++///   The driver transfers data to/from the stream.
++///
++/// - `STOP`
++///
++///   The device stops the stream (mute, putting into non-running state, etc).
++///
++///   Possible valid transitions: `START`, `RELEASE`.
++///
++/// - `RELEASE`
++///
++///   The device releases the stream (frees resources, etc).
++///
++///   Possible valid transitions: `SET PARAMETERS`, `PREPARE`.
++///
++/// ```text
++/// +---------------+ +---------+ +---------+ +-------+ +-------+
++/// | SetParameters | | Prepare | | Release | | Start | | Stop  |
++/// +---------------+ +---------+ +---------+ +-------+ +-------+
++///         |              |           |          |         |
++///         |-             |           |          |         |
++///         ||             |           |          |         |
++///         |<             |           |          |         |
++///         |              |           |          |         |
++///         |------------->|           |          |         |
++///         |              |           |          |         |
++///         |<-------------|           |          |         |
++///         |              |           |          |         |
++///         |              |-          |          |         |
++///         |              ||          |          |         |
++///         |              |<          |          |         |
++///         |              |           |          |         |
++///         |              |--------------------->|         |
++///         |              |           |          |         |
++///         |              |---------->|          |         |
++///         |              |           |          |         |
++///         |              |           |          |-------->|
++///         |              |           |          |         |
++///         |              |           |          |<--------|
++///         |              |           |          |         |
++///         |              |           |<-------------------|
++///         |              |           |          |         |
++///         |<-------------------------|          |         |
++///         |              |           |          |         |
++///         |              |<----------|          |         |
++/// ```
++#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
++pub enum PCMState {
++    #[default]
++    #[doc(alias = "VIRTIO_SND_R_PCM_SET_PARAMS")]
++    SetParameters,
++    #[doc(alias = "VIRTIO_SND_R_PCM_PREPARE")]
++    Prepare,
++    #[doc(alias = "VIRTIO_SND_R_PCM_RELEASE")]
++    Release,
++    #[doc(alias = "VIRTIO_SND_R_PCM_START")]
++    Start,
++    #[doc(alias = "VIRTIO_SND_R_PCM_STOP")]
++    Stop,
++}
++
++macro_rules! set_new_state {
++    ($new_state_fn:ident, $new_state:expr, $($valid_source_states:tt)*) => {
++        pub fn $new_state_fn(&mut self) -> Result<()> {
++            if !matches!(self, $($valid_source_states)*) {
++                return Err(Error::InvalidStateTransition(*self, $new_state));
++            }
++            *self = $new_state;
++            Ok(())
++        }
++    };
++}
++
++impl PCMState {
++    pub fn new() -> Self {
++        Self::default()
++    }
++
++    set_new_state!(
++        set_parameters,
++        Self::SetParameters,
++        Self::SetParameters | Self::Prepare | Self::Release
++    );
++
++    set_new_state!(
++        prepare,
++        Self::Prepare,
++        Self::SetParameters | Self::Prepare | Self::Release
++    );
++
++    set_new_state!(start, Self::Start, Self::Prepare | Self::Stop);
++
++    set_new_state!(stop, Self::Stop, Self::Start);
++
++    set_new_state!(release, Self::Release, Self::Prepare | Self::Stop);
++}
++
++impl std::fmt::Display for PCMState {
++    fn fmt(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
++        use PCMState::*;
++        match *self {
++            SetParameters => {
++                write!(fmt, "VIRTIO_SND_R_PCM_SET_PARAMS")
++            }
++            Prepare => {
++                write!(fmt, "VIRTIO_SND_R_PCM_PREPARE")
++            }
++            Release => {
++                write!(fmt, "VIRTIO_SND_R_PCM_RELEASE")
++            }
++            Start => {
++                write!(fmt, "VIRTIO_SND_R_PCM_START")
++            }
++            Stop => {
++                write!(fmt, "VIRTIO_SND_R_PCM_STOP")
++            }
++        }
++    }
++}
++
++/// Internal state of a PCM stream of the VIRTIO Sound device.
++#[derive(Debug)]
++pub struct Stream {
++    pub id: usize,
++    pub params: PcmParams,
++    pub formats: Le64,
++    pub rates: Le64,
++    pub direction: Direction,
++    pub channels_min: u8,
++    pub channels_max: u8,
++    pub state: PCMState,
++    pub buffers: VecDeque<Buffer>,
++}
++
++impl Default for Stream {
++    fn default() -> Self {
++        Self {
++            id: 0,
++            direction: Direction::Output,
++            formats: SUPPORTED_FORMATS.into(),
++            rates: SUPPORTED_RATES.into(),
++            params: PcmParams::default(),
++            channels_min: 1,
++            channels_max: 6,
++            state: Default::default(),
++            buffers: VecDeque::new(),
++        }
++    }
++}
++
++impl Stream {
++    #[inline]
++    pub fn supports_format(&self, format: u8) -> bool {
++        let formats: u64 = self.formats.into();
++        (formats & (1_u64 << format)) != 0
++    }
++
++    #[inline]
++    pub fn supports_rate(&self, rate: u8) -> bool {
++        let rates: u64 = self.rates.into();
++        (rates & (1_u64 << rate)) != 0
++    }
++}
++
++/// Stream params
++#[derive(Debug)]
++pub struct PcmParams {
++    /// size of hardware buffer in bytes
++    pub buffer_bytes: Le32,
++    /// size of hardware period in bytes
++    pub period_bytes: Le32,
++    pub features: Le32,
++    pub channels: u8,
++    pub format: u8,
++    pub rate: u8,
++}
++
++impl Default for PcmParams {
++    fn default() -> Self {
++        Self {
++            buffer_bytes: 8192.into(),
++            period_bytes: 4096.into(),
++            features: 0.into(),
++            channels: 1,
++            format: VIRTIO_SND_PCM_FMT_S16,
++            rate: VIRTIO_SND_PCM_RATE_44100,
++        }
++    }
++}
++
++pub struct Buffer {
++    data_descriptor: Descriptor,
++    pub pos: usize,
++    pub message: Arc<IOMessage>,
++    direction: Direction,
++}
++
++impl std::fmt::Debug for Buffer {
++    fn fmt(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
++        fmt.debug_struct(stringify!(Buffer))
++            .field("pos", &self.pos)
++            .field("direction", &self.direction)
++            .field("message", &Arc::as_ptr(&self.message))
++            .finish()
++    }
++}
++
++impl Buffer {
++    pub fn new(data_descriptor: Descriptor, message: Arc<IOMessage>, direction: Direction) -> Self {
++        Self {
++            pos: 0,
++            data_descriptor,
++            message,
++            direction,
++        }
++    }
++
++    pub fn read_output(&self, buf: &mut [u8]) -> Result<u32> {
++        let addr = self.data_descriptor.addr;
++        let offset = self.pos as u64;
++        let len = self
++            .message
++            .vring
++            .lock()
++            .unwrap()
++            .mem
++            .read(
++                buf,
++                GuestAddress(addr)
++                    .checked_add(offset)
++                    .expect("invalid guest memory address"),
++            )
++            .map_err(|_| Error::DescriptorReadFailed)?;
++        Ok(len as u32)
++    }
++
++    pub fn write_input(&mut self, buf: &[u8]) -> Result<u32> {
++        if self.desc_len() <= self.pos as u32 {
++            return Ok(0);
++        }
++        let addr = self.data_descriptor.addr;
++        let offset = self.pos as u64;
++        let len = self
++            .message
++            .vring
++            .lock()
++            .unwrap()
++            .mem
++            .write(
++                buf,
++                GuestAddress(addr)
++                    .checked_add(offset)
++                    .expect("invalid guest memory address"),
++            )
++            .map_err(|_| Error::DescriptorWriteFailed)?;
++        self.pos += len;
++        Ok(len as u32)
++    }
++
++    #[inline]
++    /// Returns the length of the sound data [`virtio_queue::Descriptor`].
++    pub fn desc_len(&self) -> u32 {
++        self.data_descriptor.len
++    }
++}
++
++impl Drop for Buffer {
++    fn drop(&mut self) {
++        match self.direction {
++            Direction::Input => {
++                let used_len = std::cmp::min(self.pos as u32, self.desc_len());
++                self.message
++                    .used_len
++                    .fetch_add(used_len, std::sync::atomic::Ordering::SeqCst);
++                self.message
++                    .latency_bytes
++                    .fetch_add(used_len, std::sync::atomic::Ordering::SeqCst);
++            }
++            Direction::Output => {
++                self.message
++                    .latency_bytes
++                    .fetch_add(self.desc_len(), std::sync::atomic::Ordering::SeqCst);
++            }
++        }
++        log::trace!("dropping {:?} buffer {:?}", self.direction, self);
++    }
++}
+diff --git a/src/devices/src/virtio/snd/virtio_sound.rs b/src/devices/src/virtio/snd/virtio_sound.rs
+new file mode 100644
+index 0000000..bdb3c02
+--- /dev/null
++++ b/src/devices/src/virtio/snd/virtio_sound.rs
+@@ -0,0 +1,504 @@
++// SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
++use vm_memory::{ByteValued, Le32, Le64};
++
++// virtqueues
++
++pub const CONTROL_QUEUE_IDX: u16 = 0;
++pub const EVENT_QUEUE_IDX: u16 = 1;
++pub const TX_QUEUE_IDX: u16 = 2;
++pub const RX_QUEUE_IDX: u16 = 3;
++pub const NUM_QUEUES: u16 = 4;
++
++// jack control request types
++
++pub const VIRTIO_SND_R_JACK_INFO: u32 = 1;
++pub const VIRTIO_SND_R_JACK_REMAP: u32 = 2;
++
++// PCM control request types
++
++pub const VIRTIO_SND_R_PCM_INFO: u32 = 0x0100;
++pub const VIRTIO_SND_R_PCM_SET_PARAMS: u32 = 0x0101;
++pub const VIRTIO_SND_R_PCM_PREPARE: u32 = 0x0102;
++pub const VIRTIO_SND_R_PCM_RELEASE: u32 = 0x0103;
++pub const VIRTIO_SND_R_PCM_START: u32 = 0x0104;
++pub const VIRTIO_SND_R_PCM_STOP: u32 = 0x0105;
++
++// channel map control request types
++
++pub const VIRTIO_SND_R_CHMAP_INFO: u32 = 0x0200;
++
++// jack event types
++
++pub const VIRTIO_SND_EVT_JACK_CONNECTED: u32 = 0x1000;
++pub const VIRTIO_SND_EVT_JACK_DISCONNECTED: u32 = 0x1001;
++
++// PCM event types
++
++pub const VIRTIO_SND_EVT_PCM_PERIOD_ELAPSED: u32 = 0x1100;
++pub const VIRTIO_SND_EVT_PCM_XRUN: u32 = 0x1101;
++
++// common status codes
++
++pub const VIRTIO_SND_S_OK: u32 = 0x8000;
++pub const VIRTIO_SND_S_BAD_MSG: u32 = 0x8001;
++pub const VIRTIO_SND_S_NOT_SUPP: u32 = 0x8002;
++pub const VIRTIO_SND_S_IO_ERR: u32 = 0x8003;
++
++// device data flow directions
++
++pub const VIRTIO_SND_D_OUTPUT: u8 = 0;
++pub const VIRTIO_SND_D_INPUT: u8 = 1;
++
++// supported jack features
++
++pub const VIRTIO_SND_JACK_F_REMAP: u32 = 0;
++
++// supported PCM stream features
++
++pub const VIRTIO_SND_PCM_F_SHMEM_HOST: u8 = 0;
++pub const VIRTIO_SND_PCM_F_SHMEM_GUEST: u8 = 1;
++pub const VIRTIO_SND_PCM_F_MSG_POLLING: u8 = 2;
++pub const VIRTIO_SND_PCM_F_EVT_SHMEM_PERIODS: u8 = 3;
++pub const VIRTIO_SND_PCM_F_EVT_XRUNS: u8 = 4;
++
++// supported PCM sample formats
++
++pub const VIRTIO_SND_PCM_FMT_IMA_ADPCM: u8 = 0;
++pub const VIRTIO_SND_PCM_FMT_MU_LAW: u8 = 1;
++pub const VIRTIO_SND_PCM_FMT_A_LAW: u8 = 2;
++pub const VIRTIO_SND_PCM_FMT_S8: u8 = 3;
++pub const VIRTIO_SND_PCM_FMT_U8: u8 = 4;
++pub const VIRTIO_SND_PCM_FMT_S16: u8 = 5;
++pub const VIRTIO_SND_PCM_FMT_U16: u8 = 6;
++pub const VIRTIO_SND_PCM_FMT_S18_3: u8 = 7;
++pub const VIRTIO_SND_PCM_FMT_U18_3: u8 = 8;
++pub const VIRTIO_SND_PCM_FMT_S20_3: u8 = 9;
++pub const VIRTIO_SND_PCM_FMT_U20_3: u8 = 10;
++pub const VIRTIO_SND_PCM_FMT_S24_3: u8 = 11;
++pub const VIRTIO_SND_PCM_FMT_U24_3: u8 = 12;
++pub const VIRTIO_SND_PCM_FMT_S20: u8 = 13;
++pub const VIRTIO_SND_PCM_FMT_U20: u8 = 14;
++pub const VIRTIO_SND_PCM_FMT_S24: u8 = 15;
++pub const VIRTIO_SND_PCM_FMT_U24: u8 = 16;
++pub const VIRTIO_SND_PCM_FMT_S32: u8 = 17;
++pub const VIRTIO_SND_PCM_FMT_U32: u8 = 18;
++pub const VIRTIO_SND_PCM_FMT_FLOAT: u8 = 19;
++pub const VIRTIO_SND_PCM_FMT_FLOAT64: u8 = 20;
++// digital formats (width / physical width)
++pub const VIRTIO_SND_PCM_FMT_DSD_U8: u8 = 21;
++pub const VIRTIO_SND_PCM_FMT_DSD_U16: u8 = 22;
++pub const VIRTIO_SND_PCM_FMT_DSD_U32: u8 = 23;
++pub const VIRTIO_SND_PCM_FMT_IEC958_SUBFRAME: u8 = 24;
++pub(crate) const _VIRTIO_SND_PCM_FMT_MAX: u8 = 25;
++
++// supported PCM frame rates
++
++pub const VIRTIO_SND_PCM_RATE_5512: u8 = 0;
++pub const VIRTIO_SND_PCM_RATE_8000: u8 = 1;
++pub const VIRTIO_SND_PCM_RATE_11025: u8 = 2;
++pub const VIRTIO_SND_PCM_RATE_16000: u8 = 3;
++pub const VIRTIO_SND_PCM_RATE_22050: u8 = 4;
++pub const VIRTIO_SND_PCM_RATE_32000: u8 = 5;
++pub const VIRTIO_SND_PCM_RATE_44100: u8 = 6;
++pub const VIRTIO_SND_PCM_RATE_48000: u8 = 7;
++pub const VIRTIO_SND_PCM_RATE_64000: u8 = 8;
++pub const VIRTIO_SND_PCM_RATE_88200: u8 = 9;
++pub const VIRTIO_SND_PCM_RATE_96000: u8 = 10;
++pub const VIRTIO_SND_PCM_RATE_176400: u8 = 11;
++pub const VIRTIO_SND_PCM_RATE_192000: u8 = 12;
++pub const VIRTIO_SND_PCM_RATE_384000: u8 = 13;
++pub(crate) const _VIRTIO_SND_PCM_RATE_MAX: u8 = 14;
++
++// standard channel position definition
++
++pub const VIRTIO_SND_CHMAP_NONE: u8 = 0; /* undefined */
++pub const VIRTIO_SND_CHMAP_NA: u8 = 1; /* silent */
++pub const VIRTIO_SND_CHMAP_MONO: u8 = 2; /* mono stream */
++pub const VIRTIO_SND_CHMAP_FL: u8 = 3; /* front left */
++pub const VIRTIO_SND_CHMAP_FR: u8 = 4; /* front right */
++pub const VIRTIO_SND_CHMAP_RL: u8 = 5; /* rear left */
++pub const VIRTIO_SND_CHMAP_RR: u8 = 6; /* rear right */
++pub const VIRTIO_SND_CHMAP_FC: u8 = 7; /* front center */
++pub const VIRTIO_SND_CHMAP_LFE: u8 = 8; /* low frequency (LFE) */
++pub const VIRTIO_SND_CHMAP_SL: u8 = 9; /* side left */
++pub const VIRTIO_SND_CHMAP_SR: u8 = 10; /* side right */
++pub const VIRTIO_SND_CHMAP_RC: u8 = 11; /* rear center */
++pub const VIRTIO_SND_CHMAP_FLC: u8 = 12; /* front left center */
++pub const VIRTIO_SND_CHMAP_FRC: u8 = 13; /* front right center */
++pub const VIRTIO_SND_CHMAP_RLC: u8 = 14; /* rear left center */
++pub const VIRTIO_SND_CHMAP_RRC: u8 = 15; /* rear right center */
++pub const VIRTIO_SND_CHMAP_FLW: u8 = 16; /* front left wide */
++pub const VIRTIO_SND_CHMAP_FRW: u8 = 17; /* front right wide */
++pub const VIRTIO_SND_CHMAP_FLH: u8 = 18; /* front left high */
++pub const VIRTIO_SND_CHMAP_FCH: u8 = 19; /* front center high */
++pub const VIRTIO_SND_CHMAP_FRH: u8 = 20; /* front right high */
++pub const VIRTIO_SND_CHMAP_TC: u8 = 21; /* top center */
++pub const VIRTIO_SND_CHMAP_TFL: u8 = 22; /* top front left */
++pub const VIRTIO_SND_CHMAP_TFR: u8 = 23; /* top front right */
++pub const VIRTIO_SND_CHMAP_TFC: u8 = 24; /* top front center */
++pub const VIRTIO_SND_CHMAP_TRL: u8 = 25; /* top rear left */
++pub const VIRTIO_SND_CHMAP_TRR: u8 = 26; /* top rear right */
++pub const VIRTIO_SND_CHMAP_TRC: u8 = 27; /* top rear center */
++pub const VIRTIO_SND_CHMAP_TFLC: u8 = 28; /* top front left center */
++pub const VIRTIO_SND_CHMAP_TFRC: u8 = 29; /* top front right center */
++pub const VIRTIO_SND_CHMAP_TSL: u8 = 34; /* top side left */
++pub const VIRTIO_SND_CHMAP_TSR: u8 = 35; /* top side right */
++pub const VIRTIO_SND_CHMAP_LLFE: u8 = 36; /* left LFE */
++pub const VIRTIO_SND_CHMAP_RLFE: u8 = 37; /* right LFE */
++pub const VIRTIO_SND_CHMAP_BC: u8 = 38; /* bottom center */
++pub const VIRTIO_SND_CHMAP_BLC: u8 = 39; /* bottom left center */
++pub const VIRTIO_SND_CHMAP_BRC: u8 = 40; /* bottom right center */
++// maximum possible number of channels
++pub const VIRTIO_SND_CHMAP_MAX_SIZE: usize = 18;
++
++/// Virtio Sound Configuration
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundConfig {
++    /// total number of all available jacks
++    pub jacks: Le32,
++    /// total number of all available PCM streams
++    pub streams: Le32,
++    /// total number of all available channel maps
++    pub chmaps: Le32,
++}
++
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundConfig {}
++
++/// Virtio Sound Request / Response common header
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundHeader {
++    /// request type / response status
++    pub code: Le32,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundHeader {}
++
++/// Virtio Sound event notification
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundEvent {
++    /// PCM stream event type
++    pub hdr: VirtioSoundHeader,
++    /// PCM stream identifier from 0 to streams - 1
++    pub data: Le32,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundEvent {}
++
++/// Virtio Sound request information about any kind of configuration item
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundQueryInfo {
++    /// item request type (VIRTIO_SND_R_*_INFO)
++    pub hdr: VirtioSoundHeader,
++    /// starting identifier for the item
++    pub start_id: Le32,
++    /// number of items for which information is requested
++    pub count: Le32,
++    /// size of the structure containing information for one item
++    pub size: Le32,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundQueryInfo {}
++
++/// Virtio Sound response common information header
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundInfo {
++    /// function group node identifier
++    pub hda_fn_nid: Le32,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundInfo {}
++
++/// Jack control request / Jack common header
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundJackHeader {
++    /// jack request type (VIRTIO_SND_R_JACK_*)
++    pub hdr: VirtioSoundHeader,
++    /// jack identifier
++    pub jack_id: Le32,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundJackHeader {}
++
++/// Jack response information about available jacks
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundJackInfo {
++    /// jack response header type
++    pub hdr: VirtioSoundInfo,
++    /// supported feature bit map (VIRTIO_SND_JACK_F_XXX)
++    pub feature: Le32,
++    /// pin default configuration value
++    pub hda_reg_defconf: Le32,
++    /// pin capabilities value
++    pub hda_reg_caps: Le32,
++    /// current jack connection status
++    pub connected: u8,
++    pub padding: [u8; 7],
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundJackInfo {}
++
++///If the VIRTIO_SND_JACK_F_REMAP feature bit is set in the jack information
++/// Remap control request
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundJackRemap {
++    pub hdr: VirtioSoundJackHeader, /* .code = VIRTIO_SND_R_JACK_REMAP */
++    pub association: Le32,
++    pub sequence: Le32,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundJackRemap {}
++
++/// PCM control request / PCM common header
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundPcmHeader {
++    pub hdr: VirtioSoundHeader,
++    pub stream_id: Le32,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundPcmHeader {}
++
++/// PCM response information
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundPcmInfo {
++    pub hdr: VirtioSoundInfo,
++    pub features: Le32, /* 1 << VIRTIO_SND_PCM_F_XXX */
++    pub formats: Le64,  /* 1 << VIRTIO_SND_PCM_FMT_XXX */
++    pub rates: Le64,    /* 1 << VIRTIO_SND_PCM_RATE_XXX */
++    pub direction: u8,
++    pub channels_min: u8,
++    pub channels_max: u8,
++
++    pub padding: [u8; 5],
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundPcmInfo {}
++
++/// Set selected stream parameters for the specified stream ID
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSndPcmSetParams {
++    pub hdr: VirtioSoundPcmHeader,
++    pub buffer_bytes: Le32,
++    pub period_bytes: Le32,
++    pub features: Le32, /* 1 << VIRTIO_SND_PCM_F_XXX */
++    pub channels: u8,
++    pub format: u8,
++    pub rate: u8,
++    pub padding: u8,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSndPcmSetParams {}
++
++/// PCM I/O header
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundPcmXfer {
++    pub stream_id: Le32,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundPcmXfer {}
++
++/// PCM I/O status
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundPcmStatus {
++    pub status: Le32,
++    pub latency_bytes: Le32,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundPcmStatus {}
++
++/// channel maps response information
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundChmapInfo {
++    pub hdr: VirtioSoundInfo,
++    pub direction: u8,
++    pub channels: u8,
++    pub positions: [u8; VIRTIO_SND_CHMAP_MAX_SIZE],
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundChmapInfo {}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn test_virtiosound_structs_debug() {
++        let val = VirtioSoundConfig::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = "VirtioSoundConfig { jacks: Le32(0), streams: Le32(0), chmaps: Le32(0) }".to_string();
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundHeader::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = "VirtioSoundHeader { code: Le32(0) }".to_string();
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundEvent::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = format!("VirtioSoundEvent {{ hdr: {:?}, data: Le32(0) }}", val.hdr);
++
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundQueryInfo::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = format!(
++            "VirtioSoundQueryInfo {{ hdr: {:?}, start_id: Le32(0), count: Le32(0), size: Le32(0) \
++             }}",
++            val.hdr
++        );
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundInfo::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = "VirtioSoundInfo { hda_fn_nid: Le32(0) }".to_string();
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundJackHeader::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = format!("VirtioSoundJackHeader {{ hdr: {:?}, jack_id: Le32(0) }}", val.hdr);
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundJackInfo::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = format!(
++            "VirtioSoundJackInfo {{ hdr: {:?}, feature: Le32(0), hda_reg_defconf: Le32(0), \
++             hda_reg_caps: Le32(0), connected: 0, padding: {:?} }}",
++            val.hdr, val.padding
++        );
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundJackRemap::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = format!(
++            "VirtioSoundJackRemap {{ hdr: {:?}, association: Le32(0), sequence: Le32(0) }}",
++            val.hdr
++        );
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundPcmHeader::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = format!("VirtioSoundPcmHeader {{ hdr: {:?}, stream_id: Le32(0) }}", val.hdr);
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundPcmInfo::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = format!(
++            "VirtioSoundPcmInfo {{ hdr: {:?}, features: Le32(0), formats: Le64(0), rates: \
++             Le64(0), direction: 0, channels_min: 0, channels_max: 0, padding: {:?} }}",
++            val.hdr, val.padding
++        );
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSndPcmSetParams::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = format!(
++            "VirtioSndPcmSetParams {{ hdr: {:?}, buffer_bytes: Le32(0), period_bytes: Le32(0), \
++             features: Le32(0), channels: 0, format: 0, rate: 0, padding: 0 }}",
++            val.hdr
++        );
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundPcmXfer::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = "VirtioSoundPcmXfer { stream_id: Le32(0) }".to_string();
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundPcmStatus::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = "VirtioSoundPcmStatus { status: Le32(0), latency_bytes: Le32(0) }".to_string();
++        assert_eq!(debug_output, expected_debug);
++
++        let val = VirtioSoundChmapInfo::default();
++
++        let debug_output = format!("{:?}", val);
++        let expected_debug = format!(
++            "VirtioSoundChmapInfo {{ hdr: {:?}, direction: 0, channels: 0, positions: {:?} }}",
++            val.hdr, val.positions
++        );
++        assert_eq!(debug_output, expected_debug);
++    }
++    #[test]
++    fn test_virtiosound_structs_clone() {
++        let val = VirtioSoundConfig::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundHeader::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundEvent::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundQueryInfo::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundInfo::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundJackHeader::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundJackInfo::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundJackRemap::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundPcmHeader::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundPcmInfo::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSndPcmSetParams::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundPcmXfer::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundPcmStatus::default();
++        assert_eq!(val, val.clone());
++
++        let val = VirtioSoundChmapInfo::default();
++        assert_eq!(val, val.clone());
++    }
++}
+diff --git a/src/devices/src/virtio/snd/worker.rs b/src/devices/src/virtio/snd/worker.rs
+new file mode 100644
+index 0000000..268ebf6
+--- /dev/null
++++ b/src/devices/src/virtio/snd/worker.rs
+@@ -0,0 +1,592 @@
++use std::collections::BTreeSet;
++use std::mem::size_of;
++use std::os::fd::AsRawFd;
++use std::sync::atomic::Ordering;
++use std::sync::{Arc, Mutex, RwLock};
++use std::{result, thread};
++
++use utils::epoll::{ControlOperation, Epoll, EpollEvent, EventSet};
++use utils::eventfd::EventFd;
++use vm_memory::{ByteValued, Bytes, GuestMemoryMmap};
++
++use super::super::DeviceQueue;
++use super::audio_backends::{AudioBackend, alloc_audio_backend};
++use super::defs::{CTL_INDEX, EVT_INDEX, QUEUE_INDEXES, RXQ_INDEX, TXQ_INDEX};
++use super::stream::{Error as StreamError, PCMState, Stream};
++use super::virtio_sound::{
++    VIRTIO_SND_D_INPUT, VIRTIO_SND_D_OUTPUT, VIRTIO_SND_S_BAD_MSG, VIRTIO_SND_S_IO_ERR, VIRTIO_SND_S_NOT_SUPP,
++    VIRTIO_SND_S_OK, VirtioSndPcmSetParams, VirtioSoundHeader, VirtioSoundPcmHeader, VirtioSoundPcmInfo,
++    VirtioSoundPcmStatus, VirtioSoundPcmXfer, VirtioSoundQueryInfo,
++};
++use super::{
++    Direction, Error, VIRTIO_SND_CHMAP_FL, VIRTIO_SND_CHMAP_FR, VIRTIO_SND_CHMAP_MAX_SIZE, VIRTIO_SND_CHMAP_NONE,
++    VirtioSoundChmapInfo, VirtioSoundJackInfo, Vring,
++};
++use crate::virtio::snd::stream::Buffer;
++use crate::virtio::snd::{ControlMessageKind, IOMessage};
++use crate::virtio::{DescriptorChain, InterruptTransport};
++
++pub struct SndWorker {
++    vrings: Vec<Arc<Mutex<Vring>>>,
++    queue_events: Vec<Arc<EventFd>>,
++    interrupt: InterruptTransport,
++    mem: GuestMemoryMmap,
++    streams: Arc<RwLock<Vec<Stream>>>,
++    streams_no: usize,
++    chmaps: Arc<RwLock<Vec<VirtioSoundChmapInfo>>>,
++    jacks: Arc<RwLock<Vec<VirtioSoundJackInfo>>>,
++    audio_backend: RwLock<Box<dyn AudioBackend + Send + Sync>>,
++    stop_fd: EventFd,
++}
++
++impl SndWorker {
++    pub fn new(
++        queues: Vec<DeviceQueue>,
++        interrupt: InterruptTransport,
++        mem: GuestMemoryMmap,
++        stop_fd: EventFd,
++    ) -> Self {
++        let streams = vec![
++            Stream {
++                id: 0,
++                direction: Direction::Output,
++                ..Stream::default()
++            },
++            Stream {
++                id: 1,
++                direction: Direction::Input,
++                ..Stream::default()
++            },
++        ];
++        let streams_no = streams.len();
++        let streams = Arc::new(RwLock::new(streams));
++        let jacks: Arc<RwLock<Vec<VirtioSoundJackInfo>>> = Arc::new(RwLock::new(Vec::new()));
++        let mut positions = [VIRTIO_SND_CHMAP_NONE; VIRTIO_SND_CHMAP_MAX_SIZE];
++        positions[0] = VIRTIO_SND_CHMAP_FL;
++        positions[1] = VIRTIO_SND_CHMAP_FR;
++        let chmaps_info: Vec<VirtioSoundChmapInfo> = vec![
++            VirtioSoundChmapInfo {
++                direction: VIRTIO_SND_D_OUTPUT,
++                channels: 2,
++                positions,
++                ..VirtioSoundChmapInfo::default()
++            },
++            VirtioSoundChmapInfo {
++                direction: VIRTIO_SND_D_INPUT,
++                channels: 2,
++                positions,
++                ..VirtioSoundChmapInfo::default()
++            },
++        ];
++        let chmaps: Arc<RwLock<Vec<VirtioSoundChmapInfo>>> = Arc::new(RwLock::new(chmaps_info));
++
++        let audio_backend = RwLock::new(alloc_audio_backend(streams.clone()));
++
++        let mut vrings: Vec<Arc<Mutex<Vring>>> = Vec::new();
++        let mut queue_events: Vec<Arc<EventFd>> = Vec::new();
++
++        for dq in queues {
++            vrings.push(Arc::new(Mutex::new(Vring {
++                mem: mem.clone(),
++                queue: dq.queue,
++                interrupt: interrupt.clone(),
++            })));
++            queue_events.push(dq.event);
++        }
++
++        Self {
++            vrings,
++            queue_events,
++            interrupt,
++            mem,
++            streams,
++            streams_no,
++            jacks,
++            chmaps,
++            audio_backend,
++            stop_fd,
++        }
++    }
++
++    pub fn run(self) -> std::io::Result<thread::JoinHandle<()>> {
++        let epoll = Epoll::new()?;
++        for idx in QUEUE_INDEXES {
++            epoll.ctl(
++                ControlOperation::Add,
++                self.queue_events[idx].as_raw_fd(),
++                &EpollEvent::new(EventSet::IN, idx as u64),
++            )?;
++        }
++        epoll.ctl(
++            ControlOperation::Add,
++            self.stop_fd.as_raw_fd(),
++            &EpollEvent::new(EventSet::IN, QUEUE_INDEXES.len() as u64),
++        )?;
++        thread::Builder::new()
++            .name("virtio-snd worker".into())
++            .spawn(move || self.work(epoll))
++    }
++
++    fn work(mut self, mut epoll: Epoll) {
++        let mut epoll_events = vec![EpollEvent::new(EventSet::empty(), 0); 32];
++        let mut timeout = -1;
++        let mut checked = std::time::Instant::now();
++        loop {
++            match epoll.wait(epoll_events.len(), timeout, epoll_events.as_mut_slice()) {
++                Ok(ev_cnt) => {
++                    for event in &epoll_events[0..ev_cnt] {
++                        let source = event.fd();
++                        let data = event.data();
++                        let event_set = event.event_set();
++                        match event_set {
++                            EventSet::IN if data < QUEUE_INDEXES.len() as u64 => {
++                                self.handle_event(data.try_into().unwrap());
++                                if data == CTL_INDEX as u64 {
++                                    // Only active streams need a liveness check.
++                                    timeout = if self.streams.read().unwrap().iter().any(|s| s.state == PCMState::Start)
++                                    {
++                                        1000
++                                    } else {
++                                        -1
++                                    };
++                                }
++                            }
++                            EventSet::IN if data == QUEUE_INDEXES.len() as u64 => {
++                                debug!("stopping worker thread");
++                                let _ = self.stop_fd.read();
++                                return;
++                            }
++                            _ => {
++                                log::warn!("Received unknown event: {event_set:?} from fd: {source:?}");
++                            }
++                        }
++                    }
++                }
++                Err(e) => {
++                    debug!("failed to consume muxer epoll event: {e}");
++                }
++            }
++            // A busy sibling stream keeps waking the worker as well.
++            if timeout > 0 && checked.elapsed().as_secs() >= 1 {
++                self.audio_backend.write().unwrap().check_devices();
++                checked = std::time::Instant::now();
++            }
++        }
++    }
++
++    fn handle_event(&mut self, queue_index: usize) {
++        debug!("Fs: queue event: {queue_index}");
++        if let Err(e) = self.queue_events[queue_index].read() {
++            error!("Failed to get queue event: {e:?}");
++        }
++
++        let vring_lock = &self.vrings[queue_index];
++
++        loop {
++            vring_lock
++                .lock()
++                .unwrap()
++                .queue
++                .disable_notification(&self.mem)
++                .unwrap();
++
++            self.process_queue(vring_lock, queue_index);
++
++            if !vring_lock.lock().unwrap().queue.enable_notification(&self.mem).unwrap() {
++                break;
++            }
++        }
++    }
++
++    pub fn process_queue(&self, vring_lock: &Arc<Mutex<Vring>>, queue_index: usize) {
++        debug!("snd: process_queue()");
++
++        loop {
++            let mut vring = vring_lock.lock().unwrap();
++            let head = vring.queue.pop(&self.mem);
++            drop(vring);
++
++            if let Some(head) = head {
++                let ret = match queue_index {
++                    CTL_INDEX => self.process_ctl(vring_lock, head),
++                    EVT_INDEX => self.process_evt(vring_lock, head),
++                    RXQ_INDEX => self.process_io(vring_lock, head, Direction::Input),
++                    TXQ_INDEX => self.process_io(vring_lock, head, Direction::Output),
++                    _ => unreachable!(),
++                };
++                if let Err(err) = ret {
++                    error!("error processing queue {queue_index}: {err}");
++                }
++
++                if vring_lock.lock().unwrap().queue.needs_notification(&self.mem).unwrap() {
++                    self.interrupt.signal_used_queue();
++                }
++            } else {
++                break;
++            }
++        }
++    }
++
++    fn process_ctl(&self, vring_lock: &Arc<Mutex<Vring>>, head: DescriptorChain) -> result::Result<(), Error> {
++        let descriptors: Vec<_> = head.clone().into_iter().collect();
++        if descriptors.len() < 2 {
++            return Err(Error::UnexpectedDescriptorCount(descriptors.len()));
++        }
++
++        // Request descriptor.
++        let desc_request = &descriptors[0];
++        if desc_request.is_write_only() {
++            return Err(Error::UnexpectedWriteOnlyDescriptor(0));
++        }
++
++        let request = self
++            .mem
++            .read_obj::<VirtioSoundHeader>(desc_request.addr)
++            .map_err(|_| Error::DescriptorReadFailed)?;
++
++        // Keep track of bytes that will be written in the VQ.
++        let mut used_len = 0;
++
++        // Reply header descriptor.
++        let desc_hdr = &descriptors[1];
++        if !desc_hdr.is_write_only() {
++            return Err(Error::UnexpectedReadableDescriptor(1));
++        }
++
++        let mut resp = VirtioSoundHeader {
++            code: VIRTIO_SND_S_OK.into(),
++        };
++
++        let code = match ControlMessageKind::try_from(request.code.to_native()) {
++            Ok(code) => Some(code),
++            Err(_) => {
++                resp.code = VIRTIO_SND_S_BAD_MSG.into();
++                None
++            }
++        };
++        if let Some(code) = code {
++            match code {
++            ControlMessageKind::ChmapInfo => {
++                if descriptors.len() != 3 {
++                    log::error!("a CHMAP_INFO request should have three descriptors total.");
++                    return Err(Error::UnexpectedDescriptorCount(descriptors.len()));
++                } else if !descriptors[2].is_write_only() {
++                    log::error!(
++                        "a CHMAP_INFO request should have a writeable descriptor for the info \
++                             payload response after the header status response"
++                    );
++                    return Err(Error::UnexpectedReadableDescriptor(2));
++                }
++                let request = self
++                    .mem
++                    .read_obj::<VirtioSoundQueryInfo>(desc_request.addr)
++                    .map_err(|_| Error::DescriptorReadFailed)?;
++                let start_id = u32::from(request.start_id) as usize;
++                let count = u32::from(request.count) as usize;
++                let chmaps = self.chmaps.read().unwrap();
++                if chmaps.len() <= start_id || chmaps.len() < start_id + count {
++                    resp.code = VIRTIO_SND_S_BAD_MSG.into();
++                } else {
++                    let desc_response = &descriptors[2];
++                    let mut buf = vec![];
++
++                    for i in chmaps.iter().skip(start_id).take(count) {
++                        buf.extend_from_slice(i.as_slice());
++                    }
++                    drop(chmaps);
++                    self.mem
++                        .write_slice(&buf, desc_response.addr)
++                        .map_err(|_| Error::DescriptorWriteFailed)?;
++                    used_len += desc_response.len;
++                }
++            }
++            ControlMessageKind::JackInfo => {
++                if descriptors.len() != 3 {
++                    log::error!("a JACK_INFO request should have three descriptors total.");
++                    return Err(Error::UnexpectedDescriptorCount(descriptors.len()));
++                } else if !descriptors[2].is_write_only() {
++                    log::error!(
++                        "a JACK_INFO request should have a writeable descriptor for the info \
++                             payload response after the header status response"
++                    );
++                    return Err(Error::UnexpectedReadableDescriptor(2));
++                }
++                let request = self
++                    .mem
++                    .read_obj::<VirtioSoundQueryInfo>(desc_request.addr)
++                    .map_err(|_| Error::DescriptorReadFailed)?;
++
++                let start_id = u32::from(request.start_id) as usize;
++                let count = u32::from(request.count) as usize;
++                let jacks = self.jacks.read().unwrap();
++                if jacks.len() <= start_id || jacks.len() < start_id + count {
++                    resp.code = VIRTIO_SND_S_BAD_MSG.into();
++                } else {
++                    let desc_response = &descriptors[2];
++                    let mut buf = vec![];
++
++                    for i in jacks.iter().skip(start_id).take(count) {
++                        buf.extend_from_slice(i.as_slice());
++                    }
++                    drop(jacks);
++                    self.mem
++                        .write_slice(&buf, desc_response.addr)
++                        .map_err(|_| Error::DescriptorWriteFailed)?;
++                    used_len += desc_response.len;
++                }
++            }
++            ControlMessageKind::JackRemap => {
++                resp.code = VIRTIO_SND_S_NOT_SUPP.into();
++            }
++            ControlMessageKind::PcmInfo => {
++                if descriptors.len() != 3 {
++                    log::error!("a PCM_INFO request should have three descriptors total.");
++                    return Err(Error::UnexpectedDescriptorCount(descriptors.len()));
++                } else if !descriptors[2].is_write_only() {
++                    log::error!(
++                        "a PCM_INFO request should have a writeable descriptor for the info \
++                             payload response after the header status response"
++                    );
++                    return Err(Error::UnexpectedReadableDescriptor(2));
++                }
++
++                let request = self
++                    .mem
++                    .read_obj::<VirtioSoundQueryInfo>(desc_request.addr)
++                    .map_err(|_| Error::DescriptorReadFailed)?;
++
++                let start_id = u32::from(request.start_id) as usize;
++                let count = u32::from(request.count) as usize;
++                let streams = self.streams.read().unwrap();
++                if streams.len() <= start_id || streams.len() < start_id + count {
++                    resp.code = VIRTIO_SND_S_BAD_MSG.into();
++                } else {
++                    let desc_response = &descriptors[2];
++
++                    let mut buf = vec![];
++                    let mut p: VirtioSoundPcmInfo;
++
++                    for s in streams
++                        .iter()
++                        .skip(u32::from(request.start_id) as usize)
++                        .take(u32::from(request.count) as usize)
++                    {
++                        p = VirtioSoundPcmInfo::default();
++                        p.hdr.hda_fn_nid = 0.into();
++                        p.features = s.params.features;
++                        p.formats = s.formats;
++                        p.rates = s.rates;
++                        p.direction = s.direction as u8;
++                        p.channels_min = s.channels_min;
++                        p.channels_max = s.channels_max;
++                        buf.extend_from_slice(p.as_slice());
++                    }
++                    drop(streams);
++                    self.mem
++                        .write_slice(&buf, desc_response.addr)
++                        .map_err(|_| Error::DescriptorWriteFailed)?;
++                    used_len += desc_response.len;
++                }
++            }
++            ControlMessageKind::PcmSetParams => {
++                let request = self
++                    .mem
++                    .read_obj::<VirtioSndPcmSetParams>(desc_request.addr)
++                    .map_err(|_| Error::DescriptorReadFailed)?;
++                let stream_id: u32 = request.hdr.stream_id.into();
++
++                if stream_id as usize >= self.streams_no {
++                    log::error!("{}", Error::from(StreamError::InvalidStreamId(stream_id)));
++                    resp.code = VIRTIO_SND_S_BAD_MSG.into();
++                } else if let Err(err) = self.audio_backend.read().unwrap().set_parameters(stream_id, request) {
++                    match err {
++                        Error::Stream(_) | Error::StreamWithIdNotFound(_) => resp.code = VIRTIO_SND_S_BAD_MSG.into(),
++                        Error::UnexpectedAudioBackendConfiguration => resp.code = VIRTIO_SND_S_NOT_SUPP.into(),
++                        _ => {
++                            log::error!("{err}");
++                            resp.code = VIRTIO_SND_S_IO_ERR.into()
++                        }
++                    }
++                }
++            }
++            ControlMessageKind::PcmPrepare
++            | ControlMessageKind::PcmRelease
++            | ControlMessageKind::PcmStart
++            | ControlMessageKind::PcmStop => {
++                let request = self
++                    .mem
++                    .read_obj::<VirtioSoundPcmHeader>(desc_request.addr)
++                    .map_err(|_| Error::DescriptorReadFailed)?;
++                let stream_id = request.stream_id.into();
++                if stream_id as usize >= self.streams_no {
++                    resp.code = VIRTIO_SND_S_BAD_MSG.into();
++                } else {
++                    let backend = self.audio_backend.write().unwrap();
++                    let result = match code {
++                        ControlMessageKind::PcmPrepare => backend.prepare(stream_id),
++                        ControlMessageKind::PcmRelease => backend.release(stream_id),
++                        ControlMessageKind::PcmStart => backend.start(stream_id),
++                        ControlMessageKind::PcmStop => backend.stop(stream_id),
++                        _ => unreachable!(),
++                    };
++                    if let Err(err) = result {
++                        log::error!("stream {stream_id} {code:?}: {err}");
++                        resp.code = match err {
++                            Error::Stream(_) | Error::StreamWithIdNotFound(_) => VIRTIO_SND_S_BAD_MSG,
++                            _ => VIRTIO_SND_S_IO_ERR,
++                        }
++                        .into();
++                    }
++                }
++            }
++            }
++        }
++        debug!(
++            "returned {} for ctrl msg code {}",
++            match u32::from(resp.code) {
++                v if v == VIRTIO_SND_S_OK => "OK",
++                v if v == VIRTIO_SND_S_BAD_MSG => "BAD_MSG",
++                v if v == VIRTIO_SND_S_NOT_SUPP => "NOT_SUPP",
++                v if v == VIRTIO_SND_S_IO_ERR => "IO_ERR",
++                _ => unreachable!(),
++            },
++            request.code.to_native()
++        );
++
++        self.mem
++            .write_obj(resp, desc_hdr.addr)
++            .map_err(|_| Error::DescriptorWriteFailed)?;
++        if let Err(err) = vring_lock
++            .lock()
++            .unwrap()
++            .queue
++            .add_used(&self.mem, head.index, used_len)
++        {
++            error!("Error adding used descriptors to the queue: {err}");
++        }
++
++        Ok(())
++    }
++
++    fn process_evt(&self, _vring_lock: &Arc<Mutex<Vring>>, _head: DescriptorChain) -> result::Result<(), Error> {
++        error!("virtio_snd: unimplemented process_evt");
++        Ok(())
++    }
++
++    fn process_io(
++        &self,
++        vring_lock: &Arc<Mutex<Vring>>,
++        desc_chain: DescriptorChain,
++        direction: Direction,
++    ) -> result::Result<(), Error> {
++        #[derive(Copy, Clone, PartialEq, Debug)]
++        enum IoState {
++            Ready,
++            WaitingBufferForStreamId(u32),
++            Done,
++        }
++
++        let mut stream_ids = BTreeSet::default();
++
++        let mut state = IoState::Ready;
++        let mut buffers: Vec<Buffer> = vec![];
++
++        let descriptors: Vec<_> = desc_chain.clone().into_iter().collect();
++        let message = Arc::new(IOMessage {
++            status: VIRTIO_SND_S_OK.into(),
++            used_len: 0.into(),
++            latency_bytes: 0.into(),
++            head_index: desc_chain.index,
++            response_descriptor: descriptors
++                .last()
++                .ok_or_else(|| {
++                    log::error!("Received IO request with an empty descriptor chain.");
++                    Error::UnexpectedDescriptorCount(0)
++                })?
++                .descriptor(),
++            vring: vring_lock.clone(),
++        });
++
++        for descriptor in &descriptors {
++            match state {
++                IoState::Done => {
++                    return Err(Error::UnexpectedDescriptorCount(descriptors.len()));
++                }
++                IoState::Ready if matches!(direction, Direction::Output) && descriptor.is_write_only() => {
++                    if descriptor.len as usize != size_of::<VirtioSoundPcmStatus>() {
++                        return Err(Error::UnexpectedDescriptorSize(
++                            size_of::<VirtioSoundPcmStatus>(),
++                            descriptor.len,
++                        ));
++                    }
++                    state = IoState::Done;
++                }
++                IoState::WaitingBufferForStreamId(stream_id)
++                    if descriptor.len as usize == size_of::<VirtioSoundPcmStatus>() =>
++                {
++                    self.streams.write().unwrap()[stream_id as usize]
++                        .buffers
++                        .extend(std::mem::take(&mut buffers));
++                    state = IoState::Done;
++                }
++                IoState::Ready if descriptor.len as usize != size_of::<VirtioSoundPcmXfer>() => {
++                    return Err(Error::UnexpectedDescriptorSize(
++                        size_of::<VirtioSoundPcmXfer>(),
++                        descriptor.len,
++                    ));
++                }
++                IoState::Ready => {
++                    let xfer = self
++                        .mem
++                        .read_obj::<VirtioSoundPcmXfer>(descriptor.addr)
++                        .map_err(|_| Error::DescriptorReadFailed)?;
++                    let stream_id: u32 = xfer.stream_id.into();
++                    let streams = self.streams.read().unwrap();
++                    let Some(stream) = streams.get(stream_id as usize) else {
++                        message.status.store(VIRTIO_SND_S_BAD_MSG, Ordering::Relaxed);
++                        return Ok(());
++                    };
++                    // Control and PCM use separate queues. STOP or RELEASE
++                    // can be handled before a PCM buffer that was submitted
++                    // while the stream was running. Return it unused.
++                    if !matches!(stream.state, PCMState::Prepare | PCMState::Start) {
++                        message.status.store(VIRTIO_SND_S_IO_ERR, Ordering::Relaxed);
++                        return Ok(());
++                    }
++                    stream_ids.insert(stream_id);
++
++                    state = IoState::WaitingBufferForStreamId(stream_id);
++                }
++                IoState::WaitingBufferForStreamId(stream_id)
++                    if descriptor.len as usize == size_of::<VirtioSoundPcmXfer>() =>
++                {
++                    return Err(Error::UnexpectedDescriptorSize(
++                        u32::from(self.streams.read().unwrap()[stream_id as usize].params.period_bytes) as usize,
++                        descriptor.len,
++                    ));
++                }
++                IoState::WaitingBufferForStreamId(_) => {
++                    // In the case of TX/Playback:
++                    //
++                    // Rather than copying the content of a descriptor, buffer keeps a pointer
++                    // to it. When we copy just after the request is enqueued, the guest's
++                    // userspace may or may not have updated the buffer contents. Guest driver
++                    // simply moves buffers from the used ring to the available ring without
++                    // knowing whether the content has been updated. The device only reads the
++                    // buffer from guest memory when the audio engine requires it, which is
++                    // about after a period thus ensuring that the buffer is up-to-date.
++                    buffers.push(Buffer::new(descriptor.descriptor(), Arc::clone(&message), direction));
++                }
++            }
++        }
++
++        if !stream_ids.is_empty() {
++            let b = self.audio_backend.read().unwrap();
++            for id in stream_ids {
++                b.write(id)?;
++            }
++        }
++
++        Ok(())
++    }
++}
+diff --git a/src/libkrun/Cargo.toml b/src/libkrun/Cargo.toml
+index ae0a6a6..da5c0ca 100644
+--- a/src/libkrun/Cargo.toml
++++ b/src/libkrun/Cargo.toml
+@@ -19,6 +19,7 @@ gpu = ["devices/gpu", "dep:krun_display"]
+ gpu-virglrenderer = ["gpu", "devices/gpu-virglrenderer"]
+ gpu-gfxstream = ["gpu", "devices/gpu-gfxstream"]
+ input = ["dep:krun_input", "devices/input"]
++snd = ["devices/snd"]
+ aws-nitro = ["devices/aws-nitro", "dep:aws-nitro", "aws-nitro/aws-nitro", "dep:nitro-enclaves"]
+ vhost-user = ["devices/vhost-user", "dep:krun_display"]
+ timesync = ["devices/timesync"]
+diff --git a/src/libkrun/src/api/device_builders.rs b/src/libkrun/src/api/device_builders.rs
+index 2f9dd87..906fa3d 100644
+--- a/src/libkrun/src/api/device_builders.rs
++++ b/src/libkrun/src/api/device_builders.rs
+@@ -60,6 +60,32 @@ use vm_memory::GuestRegionMmap;
+ use super::error::ConfigurationError;
+ use super::export_bitflags;
+ 
++/// The guest's virtio-snd playback and capture streams use the default Core Audio devices.
++#[cfg(all(target_os = "macos", feature = "snd"))]
++#[derive(Default)]
++pub struct SndDevice;
++
++#[cfg_attr(feature = "ffi", ffier::export(send, cfg = "all(target_os = \"macos\", feature = \"snd\")"))]
++#[cfg(all(target_os = "macos", feature = "snd"))]
++impl SndDevice {
++    pub fn new() -> Self {
++        Self
++    }
++}
++
++#[cfg(all(target_os = "macos", feature = "snd"))]
++impl sealed::Device for SndDevice {}
++
++#[cfg_attr(feature = "ffi", ffier::export(cfg = "all(target_os = \"macos\", feature = \"snd\")"))]
++#[cfg(all(target_os = "macos", feature = "snd"))]
++impl<'vmm> AttachDevice<'vmm> for SndDevice {
++    #[cfg_attr(feature = "ffi", ffier(skip))]
++    fn attach(self: Box<Self>, ctx: &mut AttachContext<'_, 'vmm>) -> Result<(), ConfigurationError> {
++        let device = devices::virtio::snd::Snd::new().map_err(os_error("create the sound device"))?;
++        ctx.register(Arc::new(Mutex::new(device)))
++    }
++}
++
+ /// Maps the failure of an operating system call to a [`ConfigurationError`] that says
+ /// what libkrun was trying to do.
+ fn os_error<E: std::fmt::Display>(action: &'static str) -> impl FnOnce(E) -> ConfigurationError {
+diff --git a/src/libkrun/src/api/mod.rs b/src/libkrun/src/api/mod.rs
+index 817273c..b82b17b 100644
+--- a/src/libkrun/src/api/mod.rs
++++ b/src/libkrun/src/api/mod.rs
+@@ -46,6 +46,8 @@ pub use device_builders::PermissionSemantics;
+ pub use device_builders::RngDevice;
+ #[cfg(target_os = "linux")]
+ pub use device_builders::RtcDevice;
++#[cfg(all(target_os = "macos", feature = "snd"))]
++pub use device_builders::SndDevice;
+ #[cfg(all(feature = "vhost-user", target_os = "linux"))]
+ pub use device_builders::VhostUserDevice;
+ pub use device_builders::{AttachDevice, DeviceManager, MmioDeviceManager, TsiFlags, VsockDevice};
+@@ -122,6 +124,10 @@ ffier::library_definition!("krun", library_tag = 1,
+     crate::api::device_builders::BalloonDevice = 14,
+     #[cfg(not(feature = "tee"))]
+     crate::api::device_builders::RngDevice = 15,
++    #[cfg(all(target_os = "macos", feature = "snd"))]
++    crate::api::device_builders::SndDevice = 70,
++    #[cfg(all(target_os = "macos", feature = "snd"))]
++    crate::api::device_builders::AttachDevice for crate::api::device_builders::SndDevice,
+     #[cfg(target_os = "linux")]
+     crate::api::device_builders::RtcDevice = 27,
+     #[cfg(target_os = "linux")]
+diff --git a/src/libkrun/src/lib.rs b/src/libkrun/src/lib.rs
+index 314cfb7..81d445b 100644
+--- a/src/libkrun/src/lib.rs
++++ b/src/libkrun/src/lib.rs
+@@ -10,7 +10,7 @@
+ //! specific failures currently returned as `Internal` may be promoted to
+ //! dedicated variants in future releases.
+ 
+-#![recursion_limit = "256"]
++#![recursion_limit = "512"]
+ 
+ #[macro_use]
+ extern crate log;
+-- 
+2.98.0
+

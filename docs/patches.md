@@ -6,85 +6,37 @@ applied to the base listed below.
 
 | Project | Base | Patches | Applied by |
 |---|---|---|---|
-| [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 26 | `vendor/build.sh`, with `git am` |
+| [libkrun](#libkrun) | v2.0.0 at `3501004` | 12 | `vendor/build.sh`, with `git am` |
 | [virglrenderer](#virglrenderer) | `main` at `b3a13ac` | 3 | `vendor/build.sh`, with `git am` |
 | [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 13 | `vendor/build.sh`, with `git apply` |
 | [Linux](#linux-kernel) | Arch Linux ARM's `linux-aarch64` 7.3.8 | 7 | `guest/kernel/PKGBUILD` |
 
 ## libkrun
 
-Built with `--no-default-features --features blk,net,gpu,input,snd` against the virglrenderer build
-described below.
+Built with `--no-default-features --features ffi,blk,net,gpu-virglrenderer,input,snd` against the virglrenderer build described below.
 
-### Graphics and display
-
-| Patch | Purpose |
-|---|---|
-| `0001` Map shm blobs | Maps the shared memory fd that upstream virglrenderer exports for a blob, and passes that address to `hv_vm_map`. |
-| `0003` Handle `SET_SCANOUT_BLOB` | Allows blob resources to be scanned out. |
-| `0004` Blob scanouts in place | Adds `KRUN_DISPLAY_FEATURE_BLOB_SCANOUT`. The display backend receives the blob's host memory directly and no longer gets a copy. |
-| `0005` Display hot-plug | Adds `KRUN_DISPLAY_FEATURE_HOTPLUG`. The backend can connect, disconnect and change the mode of displays while the guest runs. |
-| `0006` Present fence | Adds `KRUN_DISPLAY_FEATURE_PRESENT_FENCE`. The backend can hold the fence of a guest's flush until the frame is on screen, which allows the host's display to pace the guest. |
-| `0007` 2D resources beside Venus | When virglrenderer runs Venus only, resources created with `RESOURCE_CREATE_3D` outside a context, such as dumb buffers and the console framebuffer, are handled by a 2D component. Without this the console never appears. |
-| `0016` Keep 2D resources intact | A failed 2D transfer no longer leaves the resource unusable for every later transfer. |
-| `0019` Physical display size | Refreshes the EDID when a replacement display has the same resolution but different physical dimensions. |
-| `0020` Mirrored flushes | Track every pending scanout in a single descriptor and complete it once the last one is released. |
-
-### Cursor
-
-| Patch | Purpose |
-|---|---|
-| `0002` Accept cursor commands | `UPDATE_CURSOR` and `MOVE_CURSOR` return success and no longer cause a panic. |
-| `0008` Cursor plane | Services the virtio-gpu cursor queue, which was never read, and adds `KRUN_DISPLAY_FEATURE_CURSOR` so the backend receives the cursor's image, hotspot and position. |
-| `0014` Blob cursors | A cursor resource that is a blob has no dimensions of its own. Recognize the packed 128×128 BGRA plane by its byte count, otherwise use the standard 64×64 size. |
-| `0015` Fenced cursor transfers | A fenced transfer on context 0 is answered with the command's own response and not with an error that the guest logs on every cursor change. |
-
-### Networking
-
-| Patch | Purpose |
-|---|---|
-| `0009` Tolerate a missing proxy | A frame that cannot be sent because the proxy has exited is dropped, so the guest's transmit queue does not stall. The backend reconnects when the proxy restarts. |
-| `0011` Start without the proxy | The backend opens unconnected if the proxy is not yet listening and connects on the guest's first frame. Previously, activation failed and the guest hung. |
-
-### Sound
-
-| Patch | Purpose |
-|---|---|
-| `0012` Core Audio playback | Adds a Core Audio backend to virtio-snd, which previously had only a PipeWire backend that does not build on macOS. |
-| `0013` Core Audio capture | Records from the Mac's default input through an audio queue that exists only while the guest is recording. |
-| `0018` Late PCM buffers | A buffer the guest queued before its stream stopped, and that is handled after, is returned unused. It used to end the sound worker, and the guest had no audio until the VM was started again. |
-| `0023` Worker waits | Respect finite and indefinite kqueue waits. Sleep idle input workers until events arrive. |
-| `0025` Audio recovery | Report start errors, retain a usable stream state and reopen active streams on device changes or stalled callbacks. |
-| `0026` Microphone access | Check permission on capture start and during route recovery. Release input on revocation. |
-
-### Guest RAM on macOS
-
-[`0028`](../patches/libkrun/0028-hvf-account-for-guest-ram-once.patch) uses
-`hv_vm_allocate` for guest RAM at boot and for replacement blocks when
-Linux reports free pages. This corrects [double accounting in the process
-footprint](https://github.com/libkrun/libkrun/issues/938) when both the
-host and the guest touch a page. The change leaves the VM's RAM size,
-firmware and GPU mappings alone. Resident memory can still include both
-mappings. A smaller footprint alone does not demonstrate physical savings.
-
-Adapted from [thorinf's Steamac patch](https://github.com/fxgl/steamac/blob/82976cf1ccc9bc8444e8c585bbbd5fc8dadd029c/host/libkrun/patches/0024-hvf-use-hypervisor-backed-guest-ram.patch)
-under Apache-2.0. On Apple Silicon run `tests/guest-ram.sh` after fetching
-the vendor sources. It applies the series in a temporary directory, tests
-the balloon and VMM, then runs the signed footprint check in its own
-process. The check writes the same 64 MiB from the host and a small ARM64
-guest, then repeats after block replacement.
-
-### Other
+### Active series
 
 | Patch | Purpose |
 |---|---|
 | `0010` Power button | The shutdown button sends `KEY_POWER` and not `KEY_RESTART`, so a guest that is asked to shut down powers off. |
-| `0017` Cacheable shares | Adds `krun_set_virtiofs_simplified_owner`. A simplified share's files have one fixed owner, which allows the guest to cache attributes for a second and to keep cached pages of unchanged files. |
-| `0029` GPU test build | Removes the obsolete `DisplayBackendConfig` import so the VMM tests compile with the same GPU features as Underlay. Runtime behaviour is unchanged. |
+| `0011` macOS wait timeouts | Honors the requested event wait timeout so periodic stream checks can wake when due. |
+| `0012` Core Audio | Carries the virtio-snd device and macOS Core Audio backend. Playback uses the default output; capture opens the default input only while recording and permitted. Streams recover from route changes, stalled callbacks and late buffers; malformed control messages return `BAD_MSG` without aborting the VMM. |
+| `0013` Input wait | Waits for input events instead of polling, so an idle input device does not wake periodically. |
+| `0014` Display hot-plug | Re-queries the v2 display context on a wake pipe and notifies the guest when a connector, mode, refresh rate or physical size changes. Reuses libkrun's display information writer and EDID generation. |
+| `0015` Linear blob scanout | Handles `SET_SCANOUT_BLOB` on macOS through the v2 display import callbacks. The display backend maps the renderer's shared descriptor and blits into IOSurfaces with Metal, without a CPU pixel copy. |
+| `0016` Cursor plane | Services the virtio-gpu cursor queue and passes the cursor image, hotspot and position to the display backend through optional v2 display context callbacks. Supports 2D and packed 128×128 blob cursors, hides the cursor for resource 0, and preserves a command's own response when context-0 fences are unavailable. |
+| `0017` Present fence | Optional display context callbacks report whether a presented frame is still pending and which outputs have shown it. A fenced flush holds its response until every mirrored output completes; a newer flush supersedes held frames. |
+| `0018` Network proxy recovery | Opens a unixgram proxy backend unconnected if the proxy is not started yet, reconnects at most once a second after the proxy exits, resends the vfkit handshake (holding frames until it succeeds), and completes descriptors for frames that cannot be sent so the guest transmit queue keeps moving. |
+| `0019` Guest RAM accounting | Allocates guest RAM and reclaimed replacement blocks with `hv_vm_allocate` and maps them at the existing `GuestMemoryMmap` addresses via a shared Mach remap, so pages touched through host and guest maps are charged once. Firmware and SHM mappings are left alone. Adapted from thorinf's Steamac patch under Apache-2.0; `tests/guest-ram.sh` includes the signed footprint test. |
+| `0020` macOS file caching | Implements `CachePolicy::KeepUnchanged` on macOS using per-inode size/change stamps, returns `ENOSYS` from macOS flush so the guest stops retrying it (fsync unchanged), and validates FUSE Linux read-only flags before translation. Fixed-owner caching uses the v2 `LinuxSimplifiedFixedOwner` API. |
+| `0021` Live share replacement | Holds one dispatch/replacement lock per non-DAX simplified Mac share, treats an offline share as `ENODEV`, requires the guest's `DESTROY` before replacement, keeps the effective backend across reset, releases unlinked inode descriptors when servers drop, and adds `krun_change_share` with the fixed owner and caching policy used by static shares. |
+
+The Core Audio attachment pattern is adapted from [Steamac v1.12.1 patch 0009](https://github.com/fxgl/steamac/blob/v1.12.1/host/libkrun/patches/0009-virtio-snd-macos-CoreAudio-backend-and-runtime-audio-API.patch), Apache-2.0 (Copyright 2026 FX GAMES FZ LLC and patch authors; that patch credits KohutYan, lex and Slosh). Underlay does not use the Steamac streaming tap, mixer controls or multichannel extensions. `tests/audio.sh` checks state and timeout handling without opening the microphone; audible output and real capture still need a physical check.
 
 ### Renderer flags
 
-`underlayd` initialises virglrenderer with:
+Rutabaga initializes virglrenderer with:
 
 ```
 VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL | VIRGLRENDERER_RENDER_SERVER |

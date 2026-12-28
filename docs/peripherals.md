@@ -98,16 +98,16 @@ release in Sharing would remove the Terminal step.
 
 ## Sound
 
-libkrun patch 0025 reports failed prepare and start requests to Linux and
+libkrun patch 0012 reports failed prepare and start requests to Linux and
 keeps the previous stream state so Linux can retry. A worker checks active
 streams once per second and reopens stale Core Audio endpoints when the
-default device changes or callbacks stop. Patch 0023 supplies the timed wait
+default device changes or callbacks stop. Patch 0011 supplies the timed wait
 on macOS. Idle audio needs no polling.
 
-Patch 0026 checks microphone permission before recording and while capture
-is active. Linux cannot prompt. Grant access using **Allow** in Underlay.
-Revocation releases the input queue on the next worker check. If Linux
-keeps the stream open, granting access again allows recording to resume.
+Patch 0012 also checks microphone permission before recording and while
+capture is active. Linux cannot prompt. Grant access using **Allow** in
+Underlay. Revocation releases the input queue on the next worker check. If
+Linux keeps the stream open, granting access again allows recording to resume.
 
 After fetching libkrun with `vendor/build.sh`, run `tests/audio.sh` for
 the simulated tests. It applies the series in a disposable source copy and

@@ -17,7 +17,7 @@ runs:
           xcode-select -p
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-build-version
-          ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk 2>/dev/null || true
+          ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX27*.sdk 2>/dev/null || true
           swift --version
           rustc -vV
           cargo --version

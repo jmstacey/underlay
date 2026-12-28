@@ -4,7 +4,7 @@
 # KosmicKrisp Vulkan driver, and gvproxy, the guest's network until
 # underlayd has its own. Everything lands in target/vendor/:
 #   src/<name>   the patched checkouts
-#   prefix/      lib/libkrun.dylib, lib/libvirglrenderer.dylib,
+#   prefix/      lib/libkrun.2.dylib, lib/libvirglrenderer.dylib,
 #                lib/libvulkan_kosmickrisp.dylib and its ICD manifest,
 #                bin/gvproxy
 #
@@ -24,12 +24,12 @@ BREW=$(brew --prefix)
 # release's SDK when one is installed: a newer SDK offers functions (pipe2,
 # for one) that the older system does not have, and a library that found
 # them at build time does not load there.
-export MACOSX_DEPLOYMENT_TARGET=26.0
-sdk=$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk 2>/dev/null | sort -V | tail -1)
+export MACOSX_DEPLOYMENT_TARGET=27.0
+sdk=$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX27*.sdk 2>/dev/null | sort -V | tail -1)
 [ -z "$sdk" ] || export SDKROOT=$sdk
 
-LIBKRUN_URL=https://github.com/containers/libkrun.git
-LIBKRUN_REV=9624b4126b6280cb95b883eed0a621f428281989 # stable-1.19.x, v1.19.8
+LIBKRUN_URL=https://github.com/libkrun/libkrun.git
+LIBKRUN_REV=35010041be248e17d662730b1869d249151918e2 # v2.0.0
 VIRGL_URL=https://gitlab.freedesktop.org/virgl/virglrenderer.git
 VIRGL_REV=b3a13ac753747f7d9d36190ca7ada3c1d44fb28b # main
 MESA_URL=https://gitlab.freedesktop.org/mesa/mesa.git
@@ -106,13 +106,14 @@ build_libkrun() {
         export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig
         export LIBRARY_PATH=$PREFIX/lib:$BREW/lib
         export RUSTFLAGS="-C link-arg=-Wl,-headerpad_max_install_names"
-        CARGO_TARGET_DIR="$target" cargo build -q --release -p libkrun --no-default-features --features blk,net,gpu,input,snd
+        CARGO_TARGET_DIR="$target" cargo build -q --locked --release -p libkrun --no-default-features \
+            --features ffi,blk,net,gpu-virglrenderer,input,snd
     )
     mkdir -p "$PREFIX/lib" "$PREFIX/include"
-    install -m 644 "$target/release/libkrun.dylib" "$PREFIX/lib/libkrun.dylib"
-    install_name_tool -id "@rpath/libkrun.dylib" "$PREFIX/lib/libkrun.dylib"
-    install -m 644 "$dir/include/libkrun.h" "$dir/include/libkrun_display.h" \
-        "$dir/include/libkrun_input.h" "$PREFIX/include/"
+    install -m 644 "$target/release/libkrun.dylib" "$PREFIX/lib/libkrun.2.dylib"
+    install_name_tool -id "@rpath/libkrun.2.dylib" "$PREFIX/lib/libkrun.2.dylib"
+    codesign -f -s - "$PREFIX/lib/libkrun.2.dylib"
+    install -m 644 "$dir/include/libkrun.h" "$PREFIX/include/"
 }
 
 build_mesa() {

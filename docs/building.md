@@ -21,7 +21,7 @@ combines them.
 
 On the Mac:
 
-- Apple silicon and macOS 26 or later
+- Apple silicon and macOS 27 or later
 - Xcode's command-line tools
 - Rust
 - Go
@@ -254,7 +254,7 @@ from the repository alone:
    packages and both initramfs images in Arch Linux ARM containers. The
    kernel and header packages share a cache keyed by the kernel recipe,
    the build script and the Arch Linux ARM signing key.
-2. On macOS 26, the oldest release the app runs on, the workflow builds
+2. On macOS 27, the oldest release the app runs on, the workflow builds
    the libraries, `underlayd` and the app, bundles them with the Linux
    parts and makes `Underlay.dmg`. It then checks that every library in
    the image loads and that nothing in it requires a newer macOS.

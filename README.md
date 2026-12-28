@@ -91,7 +91,7 @@ on **Resources → Nested virtualization** and restart the machine.
 ## Requirements
 
 - A Mac with Apple silicon
-- macOS 26 or later
+- macOS 27 or later
 - A network connection for the first run, which downloads between 1 and 3 GB
   depending on the desktop chosen
 

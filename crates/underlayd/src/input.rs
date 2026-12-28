@@ -1,10 +1,10 @@
 //! Input devices the guest sees as virtio-input, fed by the app over the
 //! control socket with evdev events already translated from macOS.
 
-use crate::krun::{self, krun_input_absinfo, krun_input_device_ids, krun_input_event};
+use crate::krun::{BytesMut, ErrorOut, Handle, VtableHeader, krun_vtable_handle_new, vm::Builder};
 use anyhow::Result;
 use std::collections::VecDeque;
-use std::ffi::{CString, c_int, c_void};
+use std::ffi::{CString, c_int};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::Mutex;
 use underlay_proto::{ABS_MAX, Device, Event, TOUCH_SLOTS};
@@ -252,145 +252,211 @@ fn devices(touchpad: Option<(i32, i32)>) -> Result<Vec<InputDevice>> {
         .collect()
 }
 
-unsafe fn dev<'a>(instance: *mut c_void) -> &'a InputDevice {
-    // SAFETY: every instance libkrun hands back is the `&InputDevice` we gave
-    // it as userdata, and the devices live as long as the process.
-    unsafe { &*(instance as *const InputDevice) }
+// Input callback types from libkrun 2's libkrun.h.
+const BACKEND_TAG: u32 = 16777246;
+const EVENT_SOURCE_TAG: u32 = 16777247;
+const INVALID_PARAM: u64 = (16777245_u64 << 32) | 3; // KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM
+
+#[repr(C)]
+struct InputEvent {
+    kind: u16,
+    code: u16,
+    value: i32,
 }
 
-unsafe extern "C" fn create(instance: *mut *mut c_void, userdata: *const c_void, _: *const c_void) -> i32 {
-    // SAFETY: libkrun passes a valid out pointer.
-    unsafe { *instance = userdata as *mut c_void };
+#[repr(C)]
+struct DeviceIds {
+    bustype: u16,
+    vendor: u16,
+    product: u16,
+    version: u16,
+}
+
+#[repr(C)]
+struct AbsInfo {
+    min: i32,
+    max: i32,
+    fuzz: i32,
+    flat: i32,
+    res: i32,
+}
+
+#[repr(C)]
+struct BackendVtable {
+    header: VtableHeader,
+    device_name: unsafe extern "C" fn(Handle, BytesMut, *mut u8, ErrorOut) -> u64,
+    serial_number: unsafe extern "C" fn(Handle, BytesMut, *mut u8, ErrorOut) -> u64,
+    device_ids: unsafe extern "C" fn(Handle, *mut DeviceIds, ErrorOut) -> u64,
+    event_capabilities: unsafe extern "C" fn(Handle, u8, BytesMut, *mut u8, ErrorOut) -> u64,
+    abs_info: unsafe extern "C" fn(Handle, u8, *mut AbsInfo, ErrorOut) -> u64,
+    properties: unsafe extern "C" fn(Handle, BytesMut, *mut u8, ErrorOut) -> u64,
+    create_event_source: unsafe extern "C" fn(Handle, ErrorOut) -> Handle,
+}
+
+#[repr(C)]
+struct EventSourceVtable {
+    header: VtableHeader,
+    notification_event: unsafe extern "C" fn(Handle, ErrorOut) -> Handle,
+    next_event: unsafe extern "C" fn(Handle, *mut bool, *mut InputEvent, ErrorOut) -> u64,
+}
+
+const _: () = assert!(std::mem::size_of::<BackendVtable>() == 9 * std::mem::size_of::<usize>());
+const _: () = assert!(std::mem::size_of::<EventSourceVtable>() == 4 * std::mem::size_of::<usize>());
+
+static BACKEND: BackendVtable = BackendVtable {
+    header: VtableHeader::new(7, drop_callback),
+    device_name,
+    serial_number,
+    device_ids,
+    event_capabilities,
+    abs_info,
+    properties,
+    create_event_source,
+};
+
+static EVENT_SOURCE: EventSourceVtable = EventSourceVtable {
+    header: VtableHeader::new(2, drop_callback),
+    notification_event,
+    next_event,
+};
+
+unsafe extern "C" {
+    fn krun_event_rx_from_fd(fd: c_int, read_size: usize, flags: u64) -> Handle;
+}
+
+// The handles own only the callback, never the process-lifetime device.
+unsafe extern "C" fn drop_callback(_: Handle) {}
+
+unsafe fn dev<'a>(instance: Handle) -> &'a InputDevice {
+    // SAFETY: the device outlives the callback that borrows it.
+    unsafe { &*instance.cast::<InputDevice>() }
+}
+
+unsafe extern "C" fn device_name(instance: Handle, mut buf: BytesMut, out: *mut u8, _: ErrorOut) -> u64 {
+    // SAFETY: libkrun vouches for the buffer and output pointer.
+    let dst = unsafe { buf.as_slice() };
+    let name = unsafe { dev(instance) }.name();
+    let name = name.as_bytes();
+    let len = name.len().min(dst.len());
+    dst[..len].copy_from_slice(&name[..len]);
+    unsafe { *out = len as u8 };
     0
 }
 
-unsafe extern "C" fn device_name(instance: *mut c_void, buf: *mut u8, len: usize) -> i32 {
-    // SAFETY: libkrun's buffer is `len` bytes long.
-    unsafe { krun::write_name(&dev(instance).name(), buf, len) }
-}
-
-unsafe extern "C" fn serial_name(_: *mut c_void, _: *mut u8, _: usize) -> i32 {
+unsafe extern "C" fn serial_number(_: Handle, _: BytesMut, out: *mut u8, _: ErrorOut) -> u64 {
+    // SAFETY: libkrun supplies a valid byte-count pointer.
+    unsafe { *out = 0 };
     0
 }
 
-unsafe extern "C" fn device_ids(instance: *mut c_void, ids: *mut krun_input_device_ids) -> i32 {
-    // SAFETY: as in `dev`; `ids` is a valid out pointer.
+unsafe extern "C" fn device_ids(instance: Handle, ids: *mut DeviceIds, _: ErrorOut) -> u64 {
     let d = unsafe { dev(instance) };
-    // virtio's PCI vendor, with a product per device.
-    let product = 0x0100 + d.device.to_u8() as u16;
+    // SAFETY: libkrun supplies a valid output pointer.
     unsafe {
-        *ids = krun_input_device_ids {
+        *ids = DeviceIds {
             bustype: 0x06,
             vendor: 0x1af4,
-            product,
+            product: 0x0100 + d.device.to_u8() as u16,
             version: 1,
-        }
-    };
+        };
+    }
     0
 }
 
-unsafe extern "C" fn event_capabilities(instance: *mut c_void, kind: u8, buf: *mut u8, len: usize) -> i32 {
-    // SAFETY: libkrun's bitmap buffer is `len` bytes long.
-    let bits = unsafe { std::slice::from_raw_parts_mut(buf, len) };
+fn bitmap_len(bits: &[u8]) -> u8 {
+    bits.iter().rposition(|&b| b != 0).map_or(0, |i| (i + 1) as u8)
+}
+
+unsafe extern "C" fn event_capabilities(
+    instance: Handle,
+    kind: u8,
+    mut buf: BytesMut,
+    out: *mut u8,
+    _: ErrorOut,
+) -> u64 {
+    // SAFETY: libkrun vouches for the bitmap and byte-count pointer.
+    let bits = unsafe { buf.as_slice() };
     bits.fill(0);
     unsafe { dev(instance) }.capabilities(kind, bits);
-    bits.iter().rposition(|&b| b != 0).map_or(0, |i| i as i32 + 1)
+    unsafe { *out = bitmap_len(bits) };
+    0
 }
 
-unsafe extern "C" fn abs_info(instance: *mut c_void, axis: u8, info: *mut krun_input_absinfo) -> i32 {
-    // SAFETY: as in `dev`.
+unsafe extern "C" fn abs_info(instance: Handle, axis: u8, info: *mut AbsInfo, _: ErrorOut) -> u64 {
     let Some(a) = unsafe { dev(instance) }.axis(axis) else {
-        return krun::INPUT_ERR_INVALID_PARAM;
+        return INVALID_PARAM;
     };
-    // SAFETY: `info` is a valid out pointer.
+    // SAFETY: libkrun supplies a valid output pointer.
     unsafe {
-        *info = krun_input_absinfo {
-            min: a.min as u32,
-            max: a.max as u32,
+        *info = AbsInfo {
+            min: a.min,
+            max: a.max,
             fuzz: 0,
             flat: 0,
-            res: a.res,
+            res: a.res as i32,
         }
     };
     0
 }
 
-unsafe extern "C" fn properties(instance: *mut c_void, buf: *mut u8, len: usize) -> i32 {
-    // SAFETY: libkrun's bitmap buffer is `len` bytes long.
-    let bits = unsafe { std::slice::from_raw_parts_mut(buf, len) };
+unsafe extern "C" fn properties(instance: Handle, mut buf: BytesMut, out: *mut u8, _: ErrorOut) -> u64 {
+    // SAFETY: libkrun vouches for the bitmap and byte-count pointer.
+    let bits = unsafe { buf.as_slice() };
     bits.fill(0);
-    // SAFETY: as in `dev`.
     unsafe { dev(instance) }.properties(bits);
-    bits.iter().rposition(|&b| b != 0).map_or(0, |i| i as i32 + 1)
+    unsafe { *out = bitmap_len(bits) };
+    0
 }
 
-unsafe extern "C" fn ready_fd(instance: *mut c_void) -> c_int {
-    // SAFETY: as in `dev`.
-    unsafe { dev(instance) }.ready_rx.as_raw_fd()
+unsafe extern "C" fn create_event_source(instance: Handle, _: ErrorOut) -> Handle {
+    // SAFETY: the vtable and device data both live until the process exits.
+    unsafe { krun_vtable_handle_new(EVENT_SOURCE_TAG, (&raw const EVENT_SOURCE).cast(), instance) }
 }
 
-unsafe extern "C" fn next_event(instance: *mut c_void, out: *mut krun_input_event) -> i32 {
-    // SAFETY: as in `dev`.
+unsafe extern "C" fn notification_event(instance: Handle, _: ErrorOut) -> Handle {
+    // SAFETY: this readiness-only fd remains open for the event source's lifetime.
+    unsafe { krun_event_rx_from_fd(dev(instance).ready_rx.as_raw_fd(), 0, 0) }
+}
+
+unsafe extern "C" fn next_event(instance: Handle, some: *mut bool, out: *mut InputEvent, _: ErrorOut) -> u64 {
     let d = unsafe { dev(instance) };
     let mut q = d.queue.lock().unwrap();
-    match q.pop_front() {
-        Some(e) => {
-            // SAFETY: `out` is a valid out pointer.
-            unsafe {
-                *out = krun_input_event {
-                    kind: e.kind,
-                    code: e.code,
-                    value: e.value as u32,
-                }
+    let event = q.pop_front();
+    if q.is_empty() {
+        // Drain wakeups under the queue lock, so none is lost when a producer adds a batch.
+        let mut buf = [0u8; 64];
+        // SAFETY: reads into a local buffer from our own non-blocking pipe.
+        while unsafe { libc::read(d.ready_rx.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+    }
+    // SAFETY: libkrun provides result pointers, and reads the event only when present.
+    unsafe {
+        *some = event.is_some();
+        if let Some(e) = event {
+            *out = InputEvent {
+                kind: e.kind,
+                code: e.code,
+                value: e.value,
             };
-            1
-        }
-        None => {
-            // Drain the wakeups while holding the lock, so none is lost
-            // between an empty queue and a push.
-            let mut buf = [0u8; 64];
-            // SAFETY: reads into a local buffer from our own non-blocking pipe.
-            while unsafe { libc::read(d.ready_rx.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
-            0
         }
     }
+    0
 }
 
-/// Creates one absolute pointer for the whole guest layout, plus the keyboard,
-/// mouse and, given its size in hundredths of a millimetre, the touchpad.
-pub fn add(ctx: u32, touchpad: Option<(i32, i32)>) -> Result<&'static Inputs> {
-    let devices = devices(touchpad)?;
-    let inputs: &'static Inputs = Box::leak(Box::new(Inputs { devices }));
+/// Register the keyboard, whole-desktop pointer, mouse, and optional touchpad.
+pub fn attach(vm: &mut Builder, touchpad: Option<(i32, i32)>) -> Result<&'static Inputs> {
+    let inputs: &'static Inputs = Box::leak(Box::new(Inputs {
+        devices: devices(touchpad)?,
+    }));
     for d in &inputs.devices {
-        let userdata = d as *const InputDevice as *const c_void;
-        let config = krun::krun_input_config {
-            features: krun::INPUT_CONFIG_FEATURE_QUERY,
-            create_userdata: userdata,
-            create: Some(create),
-            vtable: krun::krun_input_config_vtable {
-                destroy: None,
-                query_device_name: Some(device_name),
-                query_serial_name: Some(serial_name),
-                query_device_ids: Some(device_ids),
-                query_event_capabilities: Some(event_capabilities),
-                query_abs_info: Some(abs_info),
-                query_properties: Some(properties),
-            },
-        };
-        let events = krun::krun_input_event_provider {
-            features: krun::INPUT_EVENT_PROVIDER_FEATURE_QUEUE,
-            create_userdata: userdata,
-            create: Some(create),
-            vtable: krun::krun_input_event_provider_vtable {
-                destroy: None,
-                get_ready_efd: Some(ready_fd),
-                next_event: Some(next_event),
-            },
-        };
-        // SAFETY: both structs are complete and libkrun copies them.
-        let ret =
-            unsafe { krun::krun_add_input_device(ctx, &config, size_of_val(&config), &events, size_of_val(&events)) };
-        krun::check(&format!("krun_add_input_device({:?})", d.device), ret)?;
+        // SAFETY: both vtable and device data outlive the owned callback handle.
+        unsafe {
+            let backend = krun_vtable_handle_new(
+                BACKEND_TAG,
+                (&raw const BACKEND).cast(),
+                (d as *const InputDevice).cast(),
+            );
+            vm.input(backend)?;
+        }
     }
     Ok(inputs)
 }
@@ -491,15 +557,51 @@ mod tests {
                 value: 0,
             },
         ]);
-        let p = &d as *const InputDevice as *mut c_void;
-        let mut e = krun_input_event {
-            kind: 9,
-            code: 9,
-            value: 9,
+        unsafe extern "C" {
+            fn krun_input_event_source_next_event(
+                handle: Handle,
+                some: *mut bool,
+                out: *mut InputEvent,
+                err: ErrorOut,
+            ) -> u64;
+            fn krun_input_event_source_destroy(handle: Handle);
+        }
+
+        let p = (&d as *const InputDevice).cast_mut().cast();
+        let mut err = std::ptr::null_mut();
+        // SAFETY: destroy the owned callback before d goes out of scope.
+        let source = unsafe { create_event_source(p, &mut err) };
+        let mut read = || {
+            let mut some = false;
+            let mut e = InputEvent {
+                kind: 9,
+                code: 9,
+                value: 9,
+            };
+            assert_eq!(
+                unsafe { krun_input_event_source_next_event(source, &mut some, &mut e, &mut err) },
+                0
+            );
+            assert!(err.is_null());
+            some.then_some((e.kind, e.code, e.value))
         };
-        assert_eq!(unsafe { next_event(p, &mut e) }, 1);
-        assert_eq!((e.kind, e.code, e.value), (3, 0, 5));
-        assert_eq!(unsafe { next_event(p, &mut e) }, 1);
-        assert_eq!(unsafe { next_event(p, &mut e) }, 0);
+        assert_eq!(read(), Some((3, 0, 5)));
+        assert_eq!(read(), Some((0, 0, 0)));
+        let mut fd = libc::pollfd {
+            fd: d.ready_rx.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(unsafe { libc::poll(&mut fd, 1, 0) }, 0);
+        assert_eq!(read(), None);
+        d.push(&[Event {
+            kind: 2,
+            code: 0,
+            value: -7,
+        }]);
+        assert_eq!(unsafe { libc::poll(&mut fd, 1, 0) }, 1);
+        assert_eq!(read(), Some((2, 0, -7)));
+        assert_eq!(unsafe { libc::poll(&mut fd, 1, 0) }, 0);
+        unsafe { krun_input_event_source_destroy(source) };
     }
 }
