@@ -24,11 +24,11 @@ The active topic branches were refreshed from `46b9d7f` by replaying their featu
 | `feat/previews-toggle` | `b360441` | Host-only. Replayed `dd358c9`; conflicts in `AppPreferences.swift` and `Library.swift` resolved against the 0.4.3 layout. Swift tests pass. |
 | `fix/default-disk-12gib` | `c33c02e` | Host-only. Replayed `26a39b7`; `32ad9f6` is already covered by the 0.4.3 Settings stepper (`step: 4`) after `HardwareSheet` was removed. Swift tests pass. |
 | `feat/behave-like-mac` | `57a2832` | Superseded pre-0.4.0 line; intentionally left unchanged. Use the 0.4.1 port. |
-| `feat/behave-like-mac-0.4.1` | `406366c` | Replayed `8e0bc96`, `c6d1c8b` and the docs commit. Conflicts in `AppPreferences.swift` and `Interface.swift` resolved; `input.rs` keeps the final `CString`/`BytesMut` callbacks with the Mac names and `MouseMac` device. Rust and Swift tests pass. Rebuild the Mac guest agent/kit for this branch. |
+| `feat/behave-like-mac-0.4.1` | `d2b6edc` | Replayed `8e0bc96`, `c6d1c8b` and the docs commit. Conflicts in `AppPreferences.swift` and `Interface.swift` resolved; `input.rs` keeps the final `CString`/`BytesMut` callbacks with the Mac names and `MouseMac` device. The guest agent branch carries `underlay-agent` `0.1.0-30`, one package revision above upstream `0.1.0-29`. Rust and Swift tests pass. Rebuild the Mac guest agent/kit for this branch. |
 | `feat/usb-drive-handoff` | `1d5cb83` | Dropped `abc8513` (already upstream as `99b953e`). Replayed `571490e` and `2d87a0b`; `Interface.swift` conflict and the 0.4.3 menu layout resolved. Swift tests pass. |
 | `feat/cursor-debug` | `27f56c6` | Host-only. Replayed `7517114` cleanly. Swift tests pass. |
 
-All active features are host, guest-agent or protocol changes; none needs a new libkrun, Mesa, virglrenderer or kernel patch. The 12-patch libkrun 2 series and the pinned renderer/kernel packages remain unchanged.
+All active features are host, guest-agent or protocol changes; none needs a new libkrun, Mesa, virglrenderer or kernel patch. The 12-patch libkrun 2 series and the pinned renderer/kernel packages remain unchanged. Branches that change the guest agent carry `underlay-agent` `0.1.0-30` (one revision over upstream `0.1.0-29`); Underlay's own `0.4.3` version is unchanged.
 
 The 0.4.1 dev build, 179 Swift tests, 56 Rust tests, Linux ARM64 guest-agent build, four UI snapshots, and production-identity bundle verification passed. The staged bundle is `~/Downloads/Underlay/target/upstream-0.4.1-checks/Underlay.app`. The installed 0.4.0 app and VM library were not changed. No live VM was booted as part of this update.
 
