@@ -15,18 +15,18 @@ Upstream reviewed: `seg6/underlay` `main` at `90ab706a1745c965b14ae6d34f76484a02
 | `feat/cursor-debug` (local only) | No dual-cursor diagnostic overlay upstream. | Keep. | `7517114`. |
 | Swift build workaround (integration only) | Upstream builds with full Xcode selected. | Drop the standalone workaround. | Not carried forward. |
 
-## Refreshing active branches on the final libkrun 2 port
+## Active branches on the final libkrun 2 port
 
-The active topic branches still point at their original pre-port bases. `personal` carries the tested 0.4.3 versions integrated with `feat/libkrun-2`; refresh a standalone branch from `46b9d7f` and replay only its feature delta (preferring the integrated commits below over rebasing the old topic directly).
+The active topic branches were refreshed from `46b9d7f` by replaying their feature deltas/commits. The pre-refresh tips remain on `origin/*` and under `backup/pre-final-port/*`.
 
-| Active branch | Current base | Work needed on final libkrun 2 |
+| Active branch | Refreshed tip | Notes |
 | --- | --- | --- |
-| `feat/previews-toggle` (`4bcd6fb`) | `257d932` (0.3.1) | Host-only. Replaying the old tip conflicts in `AppPreferences.swift` and `Interface.swift`; port `dd358c9` plus the preview tests instead. No libkrun changes. |
-| `fix/default-disk-12gib` (`fba5773`) | `257d932` | Host-only. Replaying conflicts in `Machines.swift`, `Settings.swift` and `MachineSettingsTests.swift` after the Hardware picker redesign; port `26a39b7` and `32ad9f6`. No libkrun changes. |
-| `feat/behave-like-mac` (`57a2832`) | `257d932` | Superseded pre-0.4.0 line; do not rebase. Use the 0.4.1 port below. |
-| `feat/behave-like-mac-0.4.1` (`6a347bc`) | `fa7a41f` (0.4.1) | Replay conflicts in `AppPreferences.swift` and `Interface.swift`; `input.rs` merges, but preserve the final `CString`/`BytesMut` input callbacks and add the Mac names and `MouseMac` device as in the personal merge. Rebuild the Mac guest agent/kit. No libkrun patch or FFI change. |
-| `feat/usb-drive-handoff` (`34acbb9`) | `257d932` | Drop `abc8513`, which is already upstream as `99b953e`. Replaying conflicts in `README.md`, `docs/peripherals.md`, `Interface.swift`, `USBAttachments.swift`, `USBSection.swift` and `USBAttachmentTests.swift`; port the menu attachment from `571490e` and `2d87a0b` over upstream discovery/return. No libkrun changes. |
-| `feat/cursor-debug` (`4dc89d0`) | `257d932` | Host-only; applies cleanly to the final base. Rebase the two commits. No libkrun changes. |
+| `feat/previews-toggle` | `b360441` | Host-only. Replayed `dd358c9`; conflicts in `AppPreferences.swift` and `Library.swift` resolved against the 0.4.3 layout. Swift tests pass. |
+| `fix/default-disk-12gib` | `c33c02e` | Host-only. Replayed `26a39b7`; `32ad9f6` is already covered by the 0.4.3 Settings stepper (`step: 4`) after `HardwareSheet` was removed. Swift tests pass. |
+| `feat/behave-like-mac` | `57a2832` | Superseded pre-0.4.0 line; intentionally left unchanged. Use the 0.4.1 port. |
+| `feat/behave-like-mac-0.4.1` | `406366c` | Replayed `8e0bc96`, `c6d1c8b` and the docs commit. Conflicts in `AppPreferences.swift` and `Interface.swift` resolved; `input.rs` keeps the final `CString`/`BytesMut` callbacks with the Mac names and `MouseMac` device. Rust and Swift tests pass. Rebuild the Mac guest agent/kit for this branch. |
+| `feat/usb-drive-handoff` | `1d5cb83` | Dropped `abc8513` (already upstream as `99b953e`). Replayed `571490e` and `2d87a0b`; `Interface.swift` conflict and the 0.4.3 menu layout resolved. Swift tests pass. |
+| `feat/cursor-debug` | `27f56c6` | Host-only. Replayed `7517114` cleanly. Swift tests pass. |
 
 All active features are host, guest-agent or protocol changes; none needs a new libkrun, Mesa, virglrenderer or kernel patch. The 12-patch libkrun 2 series and the pinned renderer/kernel packages remain unchanged.
 
