@@ -554,9 +554,7 @@ mod tests {
 
     #[test]
     fn guest_has_one_relative_mouse() {
-        let inputs = Inputs {
-            devices: devices(Some((14000, 8000))).unwrap(),
-        };
+        let inputs = Inputs { devices: devices(Some((14000, 8000))).unwrap() };
         assert_eq!(inputs.devices.len(), 4);
         let d = inputs.get(Device::Mouse).unwrap();
         assert_eq!(d.name().to_str().unwrap(), "Underlay Mouse");

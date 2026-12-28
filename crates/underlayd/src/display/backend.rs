@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
-use underlay_proto::DisplayState;
 
 const BACKEND_TAG: u32 = 16777254;
 const CONTEXT_TAG: u32 = 16777255;
@@ -95,7 +94,7 @@ static CONTEXT: ContextVtable = ContextVtable {
     import_dmabuf,
     release_dmabuf,
     configure_dmabuf,
-    present_dmabuf,
+    present_dmabuf: present_dmabuf_cb,
     set_cursor,
     move_cursor,
     present_dmabuf_pending,
@@ -124,7 +123,6 @@ struct Context {
     dmabufs: HashMap<u32, Mapping>,
     next_dmabuf: u32,
     attachments: [Option<u32>; MAX_SCANOUTS],
-    modes: Vec<DisplayState>,
     // The basic framebuffer path has at most one outstanding frame per scanout.
     buffers: [Option<FrameBuffer>; MAX_SCANOUTS],
 }
@@ -136,7 +134,6 @@ impl Context {
             dmabufs: HashMap::new(),
             next_dmabuf: 0,
             attachments: [None; MAX_SCANOUTS],
-            modes: Vec::new(),
             buffers: [None; MAX_SCANOUTS],
         }
     }
@@ -238,16 +235,10 @@ fn status(result: Result<(), i32>) -> u64 {
 
 unsafe extern "C" fn display_info(data: Handle, id: u32, writer: Handle, _: ErrorOut) -> u64 {
     let c = unsafe { context(data) };
-    // libkrun queries from scanout zero in order. Read all ports under one lock.
-    if id == 0 {
-        c.modes.clear();
-        c.modes
-            .extend(c.display.displays.states.lock().unwrap().iter().map(|p| p.mode));
-    }
-    let mode = c.modes.get(id as usize);
+    let mode = c.display.displays.states.lock().unwrap().get(id as usize).map(|p| p.mode);
     // SAFETY: writer is valid for this call and must be destroyed even for an invalid id.
     unsafe {
-        if let Some(m) = mode {
+        if let Some(m) = &mode {
             krun_display_info_writer_enabled(writer, m.enabled);
             krun_display_info_writer_size(writer, m.width, m.height);
             krun_display_info_writer_refresh_rate(writer, m.refresh_hz);
@@ -442,21 +433,23 @@ unsafe extern "C" fn configure_dmabuf(data: Handle, scanout: u32, id: u32, src: 
     }))
 }
 
-unsafe extern "C" fn present_dmabuf(data: Handle, scanout: u32, damage: *const krun_rect, _: ErrorOut) -> u64 {
+unsafe fn present_dmabuf(data: Handle, scanout: u32, damage: *const krun_rect) -> Result<bool, i32> {
     let c = unsafe { context(data) };
     let Some(mapping) = c
         .attachments
         .get(scanout as usize)
         .and_then(|id| c.dmabufs.get(&(*id)?))
     else {
-        return status(Err(krun::DISPLAY_ERR_INVALID_SCANOUT_ID));
+        return Err(krun::DISPLAY_ERR_INVALID_SCANOUT_ID);
     };
     let b = mapping.0;
     // SAFETY: libkrun keeps the optional damage rectangle valid for this call.
     let damage = unsafe { damage.as_ref() };
-    status(objc2::rc::autoreleasepool(|_| {
-        c.display.present_blob(scanout, &b, damage).map(|_| ())
-    }))
+    objc2::rc::autoreleasepool(|_| c.display.present_blob(scanout, &b, damage))
+}
+
+unsafe extern "C" fn present_dmabuf_cb(data: Handle, scanout: u32, damage: *const krun_rect, _: ErrorOut) -> u64 {
+    status(unsafe { present_dmabuf(data, scanout, damage) }.map(|_| ()))
 }
 
 unsafe extern "C" fn present_dmabuf_pending(
@@ -466,18 +459,7 @@ unsafe extern "C" fn present_dmabuf_pending(
     out: *mut bool,
     _: ErrorOut,
 ) -> u64 {
-    let c = unsafe { context(data) };
-    let Some(mapping) = c
-        .attachments
-        .get(scanout as usize)
-        .and_then(|id| c.dmabufs.get(&(*id)?))
-    else {
-        return status(Err(krun::DISPLAY_ERR_INVALID_SCANOUT_ID));
-    };
-    let b = mapping.0;
-    // SAFETY: libkrun keeps the optional damage rectangle valid for this call.
-    let damage = unsafe { damage.as_ref() };
-    match objc2::rc::autoreleasepool(|_| c.display.present_blob(scanout, &b, damage)) {
+    match unsafe { present_dmabuf(data, scanout, damage) } {
         Ok(pending) => {
             // SAFETY: libkrun provides the output boolean.
             unsafe { *out = pending };
@@ -654,7 +636,7 @@ fn shared_import_presents_to_two_scanouts_and_releases() {
             assert_eq!(import_dmabuf(data, fds.as_ptr(), layout, &mut imported, err), 0);
             for id in [0, 1] {
                 assert_eq!(configure_dmabuf(data, id, imported, std::ptr::null(), err), 0);
-                assert_eq!(present_dmabuf(data, id, std::ptr::null(), err), 0);
+                assert_eq!(present_dmabuf_cb(data, id, std::ptr::null(), err), 0);
                 assert_eq!(super::pixel(&mut c.display, id, 1), color);
             }
             let mut pending = true;
@@ -665,7 +647,7 @@ fn shared_import_presents_to_two_scanouts_and_releases() {
             assert_eq!(take_presented(data, &mut mask, err), 0);
             assert_eq!(mask, 0);
             assert_eq!(disable(data, 0, err), 0);
-            assert_eq!(present_dmabuf(data, 1, std::ptr::null(), err), 0);
+            assert_eq!(present_dmabuf_cb(data, 1, std::ptr::null(), err), 0);
             assert_eq!(disable(data, 1, err), 0);
             assert_eq!(release_dmabuf(data, imported, err), 0);
             assert_eq!(release_dmabuf(data, imported, err), ERROR_TAG | 4);

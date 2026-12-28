@@ -7,14 +7,14 @@
 
 mod agent;
 mod control;
-mod diskkey;
 mod display;
 mod forward;
+mod diskkey;
 mod hostopen;
 mod input;
 mod krun;
-mod lan;
 mod mach;
+mod lan;
 mod pacing;
 mod shaders;
 mod shares;
@@ -309,10 +309,7 @@ fn try_lock(path: &Path, how: libc::c_int) -> Result<()> {
 
 fn parse_owner(s: &str) -> Result<(u32, u32), String> {
     let (uid, gid) = s.split_once(':').ok_or("not UID:GID")?;
-    Ok((
-        uid.parse().map_err(|_| "not a user number")?,
-        gid.parse().map_err(|_| "not a group number")?,
-    ))
+    Ok((uid.parse().map_err(|_| "not a user number")?, gid.parse().map_err(|_| "not a group number")?))
 }
 
 fn main() -> Result<()> {
@@ -355,10 +352,7 @@ fn main() -> Result<()> {
     vm.payload(&args.kernel, args.initrd.as_deref(), &args.cmdline)?;
     vm.utilities(!args.no_reclaim_memory)?;
 
-    let states = args
-        .displays
-        .iter()
-        .enumerate()
+    let states = (args.displays.iter().enumerate())
         .map(|(i, d)| underlay_proto::DisplayState {
             scanout: i as u32,
             enabled: d.on,
@@ -370,6 +364,7 @@ fn main() -> Result<()> {
         })
         .collect();
     let displays: &'static display::Displays = Box::leak(Box::new(display::Displays::new(states)?));
+    // Without an app there is nobody to say when a frame is shown.
     let presents = match (&args.pace, &args.control) {
         (Pace::Host, Some(_)) => Some(pacing::Presents::new()?),
         _ => None,
@@ -392,8 +387,9 @@ fn main() -> Result<()> {
     if let Some(net) = &args.net {
         vm.proxy(net)?;
     }
+    // Sound plays through the Mac's default output (patch 0012); a unit is
+    // opened only while the guest has a stream prepared.
     vm.sound()?;
-
     let agent = agent::Agent::listen()?;
     // v1 enabled TSI implicitly when there was no virtio-net device.
     let mut vsock = krun::vm::Vsock::new(args.bridge_socket.is_none() && args.net.is_none())?;
@@ -484,15 +480,7 @@ mod boot_tests {
         assert_eq!(all[1].0.format, krun::KRUN_DISK_FORMAT_RAW);
         assert!(all[1].1);
 
-        for bad in [
-            "root=raw:/x",
-            "=raw:/x",
-            "a b=raw:/x",
-            "x=vmdk:/x",
-            "x=raw:",
-            "x:raw=/x",
-            "abcdefghijklmnopqrstu=raw:/x",
-        ] {
+        for bad in ["root=raw:/x", "=raw:/x", "a b=raw:/x", "x=vmdk:/x", "x=raw:", "x:raw=/x", "abcdefghijklmnopqrstu=raw:/x"] {
             assert!(parse(&["--data-disk", bad]).is_err(), "{bad}");
         }
         let twice = parse(&["--data-disk", "d=raw:/a", "--data-disk-ro", "D=raw:/b"]).unwrap();
@@ -511,12 +499,7 @@ mod boot_tests {
         std::fs::write(&alone, [0u8; 512]).unwrap();
         lock_data_disk(&shared, true).unwrap();
         lock_data_disk(&shared, true).unwrap();
-        assert!(
-            lock_data_disk(&shared, false)
-                .unwrap_err()
-                .to_string()
-                .contains("in use")
-        );
+        assert!(lock_data_disk(&shared, false).unwrap_err().to_string().contains("in use"));
         lock_data_disk(&alone, false).unwrap();
         assert!(lock_data_disk(&alone, true).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
