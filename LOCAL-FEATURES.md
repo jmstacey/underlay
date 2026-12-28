@@ -1,6 +1,6 @@
 # Local features on `personal`
 
-Upstream reviewed: `seg6/underlay` `main` at `90ab706a1745c965b14ae6d34f76484a02ab0418` (v0.4.3) with `feat/libkrun-2` (libkrun 2 port) merged into `personal`. The active local features below are retained on the new base; the earlier v0.4.1 ledger entries remain for their provenance. `dist/dev-build.sh` paths and the local test build use the current upstream layout.
+Upstream reviewed: `seg6/underlay` `main` at `90ab706a1745c965b14ae6d34f76484a02ab0418` (v0.4.3) with the final `feat/libkrun-2` port at `46b9d7f` merged into `personal` at `df76f39`. The active local features below are retained on the new base; the earlier v0.4.1 ledger entries remain for their provenance. `dist/dev-build.sh` paths and the local test build use the current upstream layout.
 
 | Local topic / PR | Behavior in upstream 0.4.1 | Decision | In rebuilt `personal` |
 | --- | --- | --- | --- |
@@ -14,6 +14,21 @@ Upstream reviewed: `seg6/underlay` `main` at `90ab706a1745c965b14ae6d34f76484a02
 | `feat/usb-drive-handoff` ([#34][34], closed) | `af5b900` covers menu discovery and return to the Mac. Attaching copies a Terminal command for `sudo`. | Keep direct menu attachment with macOS administrator approval, using upstream discovery, return, and USB transport. | `571490e`, `2d87a0b` (also adds the app-menu entry). |
 | `feat/cursor-debug` (local only) | No dual-cursor diagnostic overlay upstream. | Keep. | `7517114`. |
 | Swift build workaround (integration only) | Upstream builds with full Xcode selected. | Drop the standalone workaround. | Not carried forward. |
+
+## Refreshing active branches on the final libkrun 2 port
+
+The active topic branches still point at their original pre-port bases. `personal` carries the tested 0.4.3 versions integrated with `feat/libkrun-2`; refresh a standalone branch from `46b9d7f` and replay only its feature delta (preferring the integrated commits below over rebasing the old topic directly).
+
+| Active branch | Current base | Work needed on final libkrun 2 |
+| --- | --- | --- |
+| `feat/previews-toggle` (`4bcd6fb`) | `257d932` (0.3.1) | Host-only. Replaying the old tip conflicts in `AppPreferences.swift` and `Interface.swift`; port `dd358c9` plus the preview tests instead. No libkrun changes. |
+| `fix/default-disk-12gib` (`fba5773`) | `257d932` | Host-only. Replaying conflicts in `Machines.swift`, `Settings.swift` and `MachineSettingsTests.swift` after the Hardware picker redesign; port `26a39b7` and `32ad9f6`. No libkrun changes. |
+| `feat/behave-like-mac` (`57a2832`) | `257d932` | Superseded pre-0.4.0 line; do not rebase. Use the 0.4.1 port below. |
+| `feat/behave-like-mac-0.4.1` (`6a347bc`) | `fa7a41f` (0.4.1) | Replay conflicts in `AppPreferences.swift` and `Interface.swift`; `input.rs` merges, but preserve the final `CString`/`BytesMut` input callbacks and add the Mac names and `MouseMac` device as in the personal merge. Rebuild the Mac guest agent/kit. No libkrun patch or FFI change. |
+| `feat/usb-drive-handoff` (`34acbb9`) | `257d932` | Drop `abc8513`, which is already upstream as `99b953e`. Replaying conflicts in `README.md`, `docs/peripherals.md`, `Interface.swift`, `USBAttachments.swift`, `USBSection.swift` and `USBAttachmentTests.swift`; port the menu attachment from `571490e` and `2d87a0b` over upstream discovery/return. No libkrun changes. |
+| `feat/cursor-debug` (`4dc89d0`) | `257d932` | Host-only; applies cleanly to the final base. Rebase the two commits. No libkrun changes. |
+
+All active features are host, guest-agent or protocol changes; none needs a new libkrun, Mesa, virglrenderer or kernel patch. The 12-patch libkrun 2 series and the pinned renderer/kernel packages remain unchanged.
 
 The 0.4.1 dev build, 179 Swift tests, 56 Rust tests, Linux ARM64 guest-agent build, four UI snapshots, and production-identity bundle verification passed. The staged bundle is `~/Downloads/Underlay/target/upstream-0.4.1-checks/Underlay.app`. The installed 0.4.0 app and VM library were not changed. No live VM was booted as part of this update.
 
