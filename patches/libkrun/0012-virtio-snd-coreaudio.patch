@@ -1,4 +1,4 @@
-From 2ce4d7c5ae392e16f692066a1b6495f09d3b670f Mon Sep 17 00:00:00 2001
+From fe21b12a723d55ba6425ba4204e4e2f84b073b74 Mon Sep 17 00:00:00 2001
 From: Underlay <underlay@localhost>
 Date: Sun, 27 Dec 2026 14:32:21 -0700
 Subject: [PATCH] virtio-snd: port Underlay Core Audio to libkrun 2
@@ -18,12 +18,12 @@ The libkrun 2 attachment pattern and tag are adapted from Steamac v1.12.1 host/l
  src/devices/src/virtio/snd/mod.rs             | 293 ++++++
  src/devices/src/virtio/snd/stream.rs          | 342 +++++++
  src/devices/src/virtio/snd/virtio_sound.rs    | 504 ++++++++++
- src/devices/src/virtio/snd/worker.rs          | 582 +++++++++++
+ src/devices/src/virtio/snd/worker.rs          | 592 +++++++++++
  src/libkrun/Cargo.toml                        |   1 +
  src/libkrun/src/api/device_builders.rs        |  26 +
  src/libkrun/src/api/mod.rs                    |   6 +
  src/libkrun/src/lib.rs                        |   2 +-
- 16 files changed, 2957 insertions(+), 3 deletions(-)
+ 16 files changed, 2967 insertions(+), 3 deletions(-)
  create mode 100644 src/devices/src/virtio/snd/audio_backends.rs
  create mode 100644 src/devices/src/virtio/snd/audio_backends/coreaudio.rs
  create mode 100644 src/devices/src/virtio/snd/device.rs
@@ -136,7 +136,7 @@ index 026b0f3..80ecab9 100644
        "trait_name": "AttachDevice",
        "struct_name": "RtcDevice",
 diff --git a/include/libkrun.h b/include/libkrun.h
-index a5fcc02..ea5dcb3 100644
+index cb07676..6f2fb98 100644
 --- a/include/libkrun.h
 +++ b/include/libkrun.h
 @@ -41,6 +41,7 @@ typedef void* KrunVmm;
@@ -2503,10 +2503,10 @@ index 0000000..bdb3c02
 +}
 diff --git a/src/devices/src/virtio/snd/worker.rs b/src/devices/src/virtio/snd/worker.rs
 new file mode 100644
-index 0000000..177893c
+index 0000000..268ebf6
 --- /dev/null
 +++ b/src/devices/src/virtio/snd/worker.rs
-@@ -0,0 +1,582 @@
+@@ -0,0 +1,592 @@
 +use std::collections::BTreeSet;
 +use std::mem::size_of;
 +use std::os::fd::AsRawFd;
@@ -2766,8 +2766,15 @@ index 0000000..177893c
 +            code: VIRTIO_SND_S_OK.into(),
 +        };
 +
-+        let code = ControlMessageKind::try_from(request.code.to_native()).unwrap();
-+        match code {
++        let code = match ControlMessageKind::try_from(request.code.to_native()) {
++            Ok(code) => Some(code),
++            Err(_) => {
++                resp.code = VIRTIO_SND_S_BAD_MSG.into();
++                None
++            }
++        };
++        if let Some(code) = code {
++            match code {
 +            ControlMessageKind::ChmapInfo => {
 +                if descriptors.len() != 3 {
 +                    log::error!("a CHMAP_INFO request should have three descriptors total.");
@@ -2941,9 +2948,10 @@ index 0000000..177893c
 +                    }
 +                }
 +            }
++            }
 +        }
 +        debug!(
-+            "returned {} for ctrl msg {:?}",
++            "returned {} for ctrl msg code {}",
 +            match u32::from(resp.code) {
 +                v if v == VIRTIO_SND_S_OK => "OK",
 +                v if v == VIRTIO_SND_S_BAD_MSG => "BAD_MSG",
@@ -2951,10 +2959,12 @@ index 0000000..177893c
 +                v if v == VIRTIO_SND_S_IO_ERR => "IO_ERR",
 +                _ => unreachable!(),
 +            },
-+            code
++            request.code.to_native()
 +        );
 +
-+        self.mem.write_obj(resp, desc_hdr.addr).unwrap();
++        self.mem
++            .write_obj(resp, desc_hdr.addr)
++            .map_err(|_| Error::DescriptorWriteFailed)?;
 +        if let Err(err) = vring_lock
 +            .lock()
 +            .unwrap()

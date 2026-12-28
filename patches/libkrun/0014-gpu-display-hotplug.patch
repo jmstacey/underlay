@@ -1,4 +1,4 @@
-From fed2cd92b88b4d5f36d1571623d73f164b7e0bd0 Mon Sep 17 00:00:00 2001
+From d040f9e57fb12346888f8abb4a3e75b168f81ae8 Mon Sep 17 00:00:00 2001
 From: Underlay <underlay@localhost>
 Date: Sun, 27 Dec 2026 18:48:58 -0700
 Subject: [PATCH] virtio-gpu: notify the guest of display changes
@@ -46,7 +46,7 @@ index 80ecab9..8d821bd 100644
            "name": "share_cross_domain_fds",
            "doc": [
 diff --git a/include/libkrun.h b/include/libkrun.h
-index ea5dcb3..24e6cee 100644
+index 6f2fb98..7293c2c 100644
 --- a/include/libkrun.h
 +++ b/include/libkrun.h
 @@ -1269,6 +1269,14 @@ typedef KrunGpuDevice (*krun_gpu_device_new_fn)(uint64_t capsets, KrunError* err
@@ -347,3 +347,6 @@ index 906fa3d..40d550b 100644
                  #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
                  export_table: self.export_table,
              },
+-- 
+2.98.0
+

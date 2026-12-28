@@ -1,4 +1,4 @@
-From c5d87c7bc5b2dd5300fe336b1af029bf887bf488 Mon Sep 17 00:00:00 2001
+From 2ab88dbffd63fe4ca7b547910721e64f44048cfc Mon Sep 17 00:00:00 2001
 From: Underlay <underlay@localhost>
 Date: Sun, 27 Dec 2026 20:55:16 -0700
 Subject: [PATCH] virtio-gpu: service the guest cursor plane
@@ -146,7 +146,7 @@ index 8d821bd..d59902e 100644
      {
        "name": "InputBackend",
 diff --git a/include/libkrun.h b/include/libkrun.h
-index 24e6cee..522f2da 100644
+index 7293c2c..3a5a493 100644
 --- a/include/libkrun.h
 +++ b/include/libkrun.h
 @@ -339,6 +339,7 @@ typedef struct {
@@ -612,3 +612,6 @@ index 538e306..66fba25 100644
  }
  
  /// The device moves the backend to the thread that drives its context.
+-- 
+2.98.0
+

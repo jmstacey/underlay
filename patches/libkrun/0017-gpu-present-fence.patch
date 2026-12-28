@@ -1,4 +1,4 @@
-From 8ee631bf32dd6417d81ad7374be617a32c684445 Mon Sep 17 00:00:00 2001
+From 0ae92475d78b5d60c9b2d42d4ab90eec312dba96 Mon Sep 17 00:00:00 2001
 From: Underlay <underlay@localhost>
 Date: Sun, 27 Dec 2026 21:05:55 -0700
 Subject: [PATCH] virtio-gpu: hold flush fences until the display shows frames
@@ -118,7 +118,7 @@ index d59902e..f46b2d1 100644
      {
        "name": "InputBackend",
 diff --git a/include/libkrun.h b/include/libkrun.h
-index 522f2da..4d9a12d 100644
+index 3a5a493..d318309 100644
 --- a/include/libkrun.h
 +++ b/include/libkrun.h
 @@ -340,6 +340,7 @@ typedef struct {
@@ -612,3 +612,6 @@ index 66fba25..40d07ba 100644
  }
  
  /// The device moves the backend to the thread that drives its context.
+-- 
+2.98.0
+

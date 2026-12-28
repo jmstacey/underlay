@@ -197,11 +197,13 @@ unsafe extern "C" fn max_displays(data: Handle) -> u32 {
         .len() as u32
 }
 
-unsafe extern "C" fn features(_: Handle) -> u64 {
+unsafe extern "C" fn features(data: Handle) -> u64 {
+    // SAFETY: this callback borrows the Backend owned by its handle.
+    let presents = unsafe { &*data.cast::<Backend>() }.presents.is_some();
     krun::DISPLAY_FEATURE_BASIC_FRAMEBUFFER
         | krun::DISPLAY_FEATURE_DMABUF_FRAMEBUFFER
         | krun::DISPLAY_FEATURE_CURSOR
-        | krun::DISPLAY_FEATURE_PRESENT_FENCE
+        | if presents { krun::DISPLAY_FEATURE_PRESENT_FENCE } else { 0 }
 }
 
 unsafe extern "C" fn create_context(data: Handle, err: ErrorOut) -> Handle {

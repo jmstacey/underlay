@@ -119,7 +119,7 @@ file) or is encrypted. It stores the image's format in `machine.json`
 and passes it to `underlayd` explicitly at each boot
 (`--data-disk NAME=FORMAT:PATH`, or `--data-disk-ro`). The host rechecks qcow2 headers at boot and keeps raw images raw. A guest could rewrite a raw image as a qcow2 header that
 names a file on the Mac, so libkrun is never asked to guess
-(see `krun_add_disk2`).
+(see `krun_block_device_new`).
 
 `underlayd` adds each disk after the root disk, so Linux sees them as
 `/dev/vdb` onwards. Each disk's name is its virtio serial, so its stable

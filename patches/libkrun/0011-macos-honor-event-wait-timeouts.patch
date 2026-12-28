@@ -1,4 +1,4 @@
-From ba90ed725504554deafa71fdcc48e9fa4c40525d Mon Sep 17 00:00:00 2001
+From f5c4e690cc1903f6a09e2877cfbcdd5a5f22154c Mon Sep 17 00:00:00 2001
 From: Underlay <underlay@localhost>
 Date: Sun, 27 Dec 2026 14:32:21 -0700
 Subject: [PATCH] macos: honor the requested event wait timeout

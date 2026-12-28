@@ -1,4 +1,4 @@
-From 04f7ef6bb197edbb2a4b61b13940f69229064a04 Mon Sep 17 00:00:00 2001
+From 27ab1a5eb19b8a5ff9d08b04f31d4eed0bd57a74 Mon Sep 17 00:00:00 2001
 From: Underlay <underlay@localhost>
 Date: Sun, 27 Dec 2026 21:16:22 -0700
 Subject: [PATCH] hvf: account for guest RAM once with Hypervisor-backed memory
@@ -481,3 +481,6 @@ index 8807939..3fd568a 100644
          vm.memory_init(&gm).unwrap();
          touch(&gm, ram.clone(), 1);
          let objects = || -> Vec<_> {
+-- 
+2.98.0
+

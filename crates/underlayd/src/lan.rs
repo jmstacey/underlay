@@ -87,8 +87,8 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 pub fn attach(vm: &mut Builder, socket: &Path, disk: &Path) -> Result<()> {
     let (endpoint, stream) = Endpoint::open(socket).with_context(|| format!("connecting to {}", socket.display()))?;
     let (device, peer) = UnixDatagram::pair()?;
-    set_receive_buffer(&device).context("configuring guest network receive buffer")?;
-    set_receive_buffer(&peer).context("configuring bridge network receive buffer")?;
+    set_datagram_buffers(&device).context("configuring guest network socket buffers")?;
+    set_datagram_buffers(&peer).context("configuring bridge network socket buffers")?;
     // Locally administered unicast address. Distinct from gvproxy's fixed MAC.
     let mut hash = DefaultHasher::new();
     disk.hash(&mut hash);
@@ -99,22 +99,25 @@ pub fn attach(vm: &mut Builder, socket: &Path, disk: &Path) -> Result<()> {
     Ok(())
 }
 
-fn set_receive_buffer(socket: &UnixDatagram) -> io::Result<()> {
-    // SAFETY: socket is valid and the option points to an initialized integer.
-    let result = unsafe {
-        libc::setsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_RCVBUF,
-            (&DATAGRAM_BUFFER as *const libc::c_int).cast(),
-            std::mem::size_of_val(&DATAGRAM_BUFFER) as libc::socklen_t,
-        )
-    };
-    if result == -1 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
+fn set_datagram_buffers(socket: &UnixDatagram) -> io::Result<()> {
+    // On macOS the send buffer also caps the largest datagram, so both
+    // directions must be sized for a full Ethernet frame.
+    for option in [libc::SO_RCVBUF, libc::SO_SNDBUF] {
+        // SAFETY: socket is valid and the option points to an initialized integer.
+        let result = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                option,
+                (&DATAGRAM_BUFFER as *const libc::c_int).cast(),
+                std::mem::size_of_val(&DATAGRAM_BUFFER) as libc::socklen_t,
+            )
+        };
+        if result == -1 {
+            return Err(io::Error::last_os_error());
+        }
     }
+    Ok(())
 }
 
 // Older agents create relays for localhost listeners unconditionally.
@@ -269,7 +272,7 @@ mod tests {
     fn congestion_keeps_bridge_connected_and_recovers() {
         static READY: AtomicBool = AtomicBool::new(true);
         let (device, rx) = UnixDatagram::pair().unwrap();
-        set_receive_buffer(&device).unwrap();
+        set_datagram_buffers(&device).unwrap();
         rx.set_nonblocking(true).unwrap();
         let frame = [42; 1514];
         let mut queued = 0;

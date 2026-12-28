@@ -1,4 +1,4 @@
-From 38c32bb3a384af9c9678c00deb02080340d35cf0 Mon Sep 17 00:00:00 2001
+From 8071762e71cfc234172a707e4f10eb3119abf82f Mon Sep 17 00:00:00 2001
 From: Underlay <underlay@localhost>
 Date: Sun, 27 Dec 2026 21:22:17 -0700
 Subject: [PATCH] fs: keep unchanged Mac file pages and honor Linux read-only
@@ -219,3 +219,6 @@ index 905a9a9..bbb8d5c 100644
  
          assert_eq!(err.raw_os_error(), linux_errno::erofs().raw_os_error());
      }
+-- 
+2.98.0
+

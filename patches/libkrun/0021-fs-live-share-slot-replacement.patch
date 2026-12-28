@@ -1,20 +1,21 @@
-From 879b5eae4fa7ddf912d1b8a74525ef5254ebe85c Mon Sep 17 00:00:00 2001
+From 5f38fcfb98c3564caa2e8b7cac25c759bfc4b6b2 Mon Sep 17 00:00:00 2001
 From: Underlay <underlay@localhost>
 Date: Sun, 27 Dec 2026 21:26:56 -0700
 Subject: [PATCH] fs: replace drained Mac share backends live
 
 Port Underlay patch 0027 by Codex for the v2 filesystem architecture. One read-write lock per registered share serializes request dispatch against offline and replacement; guest DESTROY clears mounted, an offline backend answers ENODEV, and device reset keeps the effective backend. krun_change_share takes the fixed owner and configures KeepUnchanged caching so live folders keep the same ownership and cache policy as static shares. Keep FsServer::new shared with device activation and sync queues.
 ---
- include/libkrun.h                   |   3 +
- src/devices/src/virtio/fs/device.rs | 103 +++++++++++--------
- src/devices/src/virtio/fs/mod.rs    |   2 +
- src/devices/src/virtio/fs/server.rs |  18 +++-
- src/devices/src/virtio/fs/worker.rs | 153 +++++++++++++++++++++++++++-
- src/libkrun/src/lib.rs              |  30 ++++++
- 6 files changed, 262 insertions(+), 47 deletions(-)
+ include/libkrun.h                             |   3 +
+ src/devices/src/virtio/fs/device.rs           | 103 +++++++-----
+ .../src/virtio/fs/macos/passthrough.rs        |  19 ++-
+ src/devices/src/virtio/fs/mod.rs              |   2 +
+ src/devices/src/virtio/fs/server.rs           |  18 ++-
+ src/devices/src/virtio/fs/worker.rs           | 153 +++++++++++++++++-
+ src/libkrun/src/lib.rs                        |  30 ++++
+ 7 files changed, 274 insertions(+), 54 deletions(-)
 
 diff --git a/include/libkrun.h b/include/libkrun.h
-index 4d9a12d..ec39b9a 100644
+index d318309..424c692 100644
 --- a/include/libkrun.h
 +++ b/include/libkrun.h
 @@ -2053,6 +2053,9 @@ typedef const char* (*krun_result_name_cstr_fn)(KrunResult r);
@@ -196,6 +197,50 @@ index 75720dd..57ed84a 100644
          self.acked_features = 0;
          self.device_state = DeviceState::Inactive;
          true
+diff --git a/src/devices/src/virtio/fs/macos/passthrough.rs b/src/devices/src/virtio/fs/macos/passthrough.rs
+index d89b5e6..36a0fba 100644
+--- a/src/devices/src/virtio/fs/macos/passthrough.rs
++++ b/src/devices/src/virtio/fs/macos/passthrough.rs
+@@ -66,6 +66,17 @@ struct InodeData {
+     stamp: Mutex<Option<[i64; 5]>>,
+ }
+ 
++// DESTROY and device reset also release inodes that never got a FORGET.
++impl Drop for InodeData {
++    fn drop(&mut self) {
++        let fd = *self.unlinked_fd.get_mut();
++        if fd >= 0 {
++            // SAFETY: store_unlinked_fd transfers ownership to this inode.
++            unsafe { libc::close(fd as RawFd) };
++        }
++    }
++}
++
+ enum InodeHandle {
+     Fd(RawFd),
+     Path(CString),
+@@ -1176,7 +1187,7 @@ impl PassthroughFs {
+             if old_fd >= 0 {
+                 unsafe { libc::close(old_fd as RawFd) };
+             }
+-            // The tracked inode now owns `unlinked_fd` (closed in `forget_one`).
++            // The tracked inode now owns `unlinked_fd` (closed when the inode drops).
+             Ok(true)
+         } else {
+             // No tracked inode for this (dev, ino): the caller keeps ownership
+@@ -1513,12 +1524,6 @@ fn forget_one(
+                 == refcount
+             {
+                 if new_count == 0 {
+-                    // If we have unlinked this inode, we have opened a file descriptor to be
+-                    // able to operate on it without a path. Close it now.
+-                    let fd = data.unlinked_fd.load(Ordering::Acquire);
+-                    if fd >= 0 {
+-                        unsafe { libc::close(fd as RawFd) };
+-                    }
+                     // We just removed the last refcount for this inode. There's no need for an
+                     // acquire fence here because we hold a write lock on the inode map and any
+                     // thread that is waiting to do a forget on the same inode will have to wait
 diff --git a/src/devices/src/virtio/fs/mod.rs b/src/devices/src/virtio/fs/mod.rs
 index bac6fa3..f514a87 100644
 --- a/src/devices/src/virtio/fs/mod.rs
@@ -532,3 +577,6 @@ index 81d445b..cd05dd4 100644
  #[cfg(all(test, feature = "aws-nitro"))]
  mod nitro_tests {
      use super::*;
+-- 
+2.98.0
+

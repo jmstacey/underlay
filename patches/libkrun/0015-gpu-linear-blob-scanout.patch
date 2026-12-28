@@ -1,4 +1,4 @@
-From d4cf93d2421c8a42dfb708e0cc1e0bdac9222f1b Mon Sep 17 00:00:00 2001
+From 6c10bbd339f1d58b2f8b4e4ef5693f4f6bb05d73 Mon Sep 17 00:00:00 2001
 From: Underlay <underlay@localhost>
 Date: Sun, 27 Dec 2026 18:58:11 -0700
 Subject: [PATCH] virtio-gpu: scan out linear shared blobs on macOS
@@ -319,3 +319,6 @@ index 672776f..5352729 100644
              GpuCommand::ResourceMapBlob(info) => {
                  let resource_id = info.resource_id;
                  let offset = info.offset;
+-- 
+2.98.0
+
