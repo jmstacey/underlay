@@ -884,7 +884,6 @@ impl Display {
             _ => Ok(false),
         }
     }
-
 }
 
 #[test]
