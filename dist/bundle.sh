@@ -162,6 +162,9 @@ def newer(v):
 for base in names.values():
     p = os.path.join(fw, base)
     lo, sdk = minos(p)
+    # libkrun is built from source. Never disguise a newer deployment target.
+    if base == "libkrun.2.dylib" and (not lo or newer(lo)):
+        sys.exit(f"{base} requires macOS {lo or 'unknown'}, rebuild for {OLDEST}")
     if lo and newer(lo):
         subprocess.run(["vtool", "-set-build-version", "macos", OLDEST, sdk, "-replace", "-output", p, p],
                        check=True, capture_output=True)
