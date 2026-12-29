@@ -48,14 +48,20 @@ runs:
         path: host/.build
         key: ${{ steps.swift.outputs.cache-primary-key }}
 
-    - name: Tools
-      shell: bash
-      run: brew install ccache meson ninja pkgconf llvm lld libepoxy vulkan-loader vulkan-headers glslang spirv-tools spirv-headers spirv-llvm-translator libclc lua zstd go
     - uses: actions/cache/restore@v6
       id: vendor
       with:
         path: target/vendor/prefix
         key: libraries-${{ steps.tools.outputs.id }}-${{ hashFiles('vendor/build.sh', 'patches/**') }}
+    # Cached dylibs still link to these Homebrew runtime libraries.
+    - name: Runtime libraries
+      if: steps.vendor.outputs.cache-hit == 'true'
+      shell: bash
+      run: brew install vulkan-loader spirv-tools zstd
+    - name: Native build tools
+      if: steps.vendor.outputs.cache-hit != 'true'
+      shell: bash
+      run: brew install ccache meson ninja pkgconf llvm lld libepoxy vulkan-loader vulkan-headers glslang spirv-tools spirv-headers spirv-llvm-translator libclc lua zstd go
     # Keep compiler work separate from the installed prefix. A partial
     # match must never leave a stale library in the app.
     - uses: actions/cache@v6
