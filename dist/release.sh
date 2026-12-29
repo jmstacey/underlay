@@ -9,7 +9,7 @@
 # logged in, and a clean tree whose head is pushed: the tag names what
 # anyone can fetch, and the image should be built from it. -d makes a draft,
 # which nobody sees until it is published; the build workflow does that for
-# a pushed tag.
+# a release commit.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"

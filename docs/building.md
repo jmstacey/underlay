@@ -247,66 +247,45 @@ Metal's shader cache before the desktop starts.
 
 ## Releases
 
-Releases are built by `.github/workflows/build.yml` on GitHub's runners,
-from the repository alone:
-
-1. On Linux (arm64), `guest/build.sh` builds the kernel, the guest
-   packages and both initramfs images in Arch Linux ARM containers. The
-   kernel and header packages share a cache keyed by the kernel recipe,
-   the build script and the Arch Linux ARM signing key.
-2. On macOS 26, the oldest release the app runs on, the workflow builds
-   the libraries, `underlayd` and the app, bundles them with the Linux
-   parts and makes `Underlay.dmg`. It then checks that every library in
-   the image loads and that nothing in it requires a newer macOS.
-
-Pushes to `main` populate caches that release tags can read. A tag cannot
-reuse another tag's cache. When a release changes the kernel, wait for
-the Linux build on `main` to finish before pushing the tag. A missing or
-evicted cache is safe and triggers a build from source.
-
-- Changes to Linux inputs run the kernel and guest jobs. A kernel cache
-  hit skips the kernel container entirely. Otherwise ccache checks each
-  compilation against the compiler and inputs. Guest packages depend on
-  the resulting kernel and headers, guest sources and Cargo inputs. Cargo
-  can reuse the guest agent's dependency and incremental build directories.
-- `host.yml` builds the Mac host and runs tests when host inputs change.
-  SwiftPM keeps separate build databases for the app and tests, scoped by
-  workspace path, SDK, toolchain, package manifest and embedded plist.
-  On a fresh checkout, only byte-identical inputs at the same path regain
-  their previous timestamps. The native Swift driver supports optimized
-  per-file compilation. Other drivers can rebuild whole modules.
-- The Mac build caches Rust incremental outputs, the installed vendor
-  libraries and separate compiler caches for C/C++, Go and libkrun.
-  Only exact matches can skip a build. On partial matches the build tools
-  check which files need recompiling.
-
-Push builds on `main` do not import the release certificate. Packaging,
-signing and disk image verification run on every release.
-
-To release, set the version in `Cargo.toml`, push, and push a tag:
+Push a release from a clean, up-to-date `main`. Write optional release
+notes in `docs/releases/0.4.5.md` before running the command.
 
 ```sh
-git tag v0.1.3 && git push origin v0.1.3
+make release VERSION=0.4.5
 ```
 
-The workflow attaches the image to a draft release. Publish the draft
-when the run has passed:
+This updates the workspace version and lockfile, includes the notes,
+commits `release: 0.4.5` and pushes once. The build workflow recognizes
+that subject and checks it against the version bump. If pushing fails,
+retry the push of that commit. If CI fails, rerun the failed jobs.
 
-```sh
-gh release edit v0.1.3 --draft=false --latest
-```
+1. Linux arm64 and macOS 26 build in parallel. Linux checks the kernel,
+   guest packages and boot images. The Mac job runs the Swift tests and
+   stages a self-contained host with its libraries.
+2. Packaging downloads both artifacts from this run. It verifies the
+   host and guest, adds the guest and shaders, signs the app, creates
+   `Underlay.dmg` and verifies the mounted image on macOS 26.
+3. Only after verification does CI tag the tested commit and attach the
+   DMG to a draft. Tags do not trigger another build. Review the draft
+   and publish it with `gh release edit v0.4.5 --draft=false --latest`.
 
-Run by hand (`gh workflow run build.yml`), the workflow leaves the image
-as an artifact of the run and makes no release.
+Ordinary pushes to `main` build the affected components. Changes to
+packaging or the build workflow exercise the full pipeline with ad hoc
+signing. Run `gh workflow run build.yml` to do the same manually.
+Only release commits on `main` import the signing certificate.
 
-If the repository has the secrets `SIGN_P12` (a base64-encoded PKCS #12
-file) and `SIGN_P12_PASSWORD`, the bundle is signed with that
-certificate. macOS ties permissions such as Accessibility to the
-signature, so releases signed with one certificate keep them across
-updates. Without the secrets a branch build is signed ad hoc. A release
-tag in `seg6/underlay` fails if the certificate is missing. The project's
-releases are signed with a self-signed certificate that exists only as
-those secrets. Its public half is `dist/release-signing.pem`:
+The kernel cache covers its recipe, build script and Arch signing key.
+Guest packages depend on the kernel and headers, guest sources and Cargo
+inputs. The Mac job caches SwiftPM app and test builds separately, scoped
+by workspace, SDK, toolchain, manifest and embedded plist. Exact matches
+reuse compiled outputs. Tests still run. On changes, SwiftPM restores
+timestamps for identical inputs, Cargo checks incremental outputs, and
+ccache checks individual compiler invocations. Installed vendor libraries
+are restored only for an exact match.
+
+The release needs `SIGN_P12` (a base64-encoded PKCS #12 file) and
+`SIGN_P12_PASSWORD`. The same certificate keeps macOS permissions
+across updates. Its public half is `dist/release-signing.pem`.
 
 ```sh
 python3 dist/verify-bundle.py --release /Applications/Underlay.app

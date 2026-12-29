@@ -2,17 +2,18 @@
 # Assemble and sign Underlay.app. Supply the kernel, both initramfs images and packages
 # together for a standalone app. Without them the app runs with arguments.
 #   dist/bundle.sh [-k Image -b builder.img -u unlock.img -p packages-dir]
-#                  [-d] [-s shaders-dir] [-o target/Underlay.app]
+#                  [-d] [-H Host.app] [-s shaders-dir] [-o target/Underlay.app]
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 prefix=$root/target/vendor/prefix
-kernel= builder= unlock= packages= shaders= app=
+host='' kernel='' builder='' unlock='' packages='' shaders='' app=''
 name=Underlay
 identifier=io.github.seg6.underlay
 verify=(python3 "$root/dist/verify-bundle.py")
-while getopts dk:b:u:p:s:o: o; do
+while getopts dH:k:b:u:p:s:o: o; do
     case $o in
         d) name=underlay-dev; identifier=io.github.seg6.underlay.dev; verify+=(--dev) ;;
+        H) host=$OPTARG ;;
         k) kernel=$OPTARG ;; b) builder=$OPTARG ;; u) unlock=$OPTARG ;; p) packages=$OPTARG ;; s) shaders=$OPTARG ;; o) app=$OPTARG ;; *) exit 2 ;; esac
 done
 app=${app:-$root/target/$name.app}
@@ -26,8 +27,15 @@ if [ -n "$kernel$builder$unlock$packages" ]; then
         { echo "-k, -b, -u and -p go together" >&2; exit 2; }
 fi
 
-rm -rf "$app"
 c=$app/Contents
+# CI can finish the exact host assembled and checked on the build runner.
+if [ -n "$host" ]; then
+    [[ -n "$kernel" && "$name" == Underlay && "$host" != "$app" ]] || exit 2
+    "${verify[@]}" --host-only "$host"
+    rm -rf "$app"
+    ditto "$host" "$app"
+else
+rm -rf "$app"
 mkdir -p "$c/MacOS" "$c/Helpers" "$c/Frameworks" "$c/Resources/vulkan"
 
 cp "$root/host/.build/release/underlay-usb" "$c/Helpers/"
@@ -201,6 +209,8 @@ cat > "$c/Resources/vulkan/kosmickrisp_icd.json" <<EOF
 }
 EOF
 
+fi
+
 if [ -n "$kernel$builder$unlock$packages" ]; then
     echo "image builder from $kernel and $builder"
     mkdir -p "$c/Resources/builder"
@@ -227,7 +237,8 @@ if [ -n "$shaders" ]; then
     cp "$shaders"/*.metal "$c/Resources/shaders/"
     # The pipelines made of them, where the log has any.
     find "$shaders" -maxdepth 1 -name '*.pipeline' -exec cp {} "$c/Resources/shaders/" \;
-    echo "$(ls "$c/Resources/shaders" | grep -c 'metal$') shaders to compile at start"
+    metal=("$c/Resources/shaders/"*.metal)
+    echo "${#metal[@]} shaders to compile at start"
 fi
 
 # Signed ad hoc unless SIGN_IDENTITY names a certificate (its SHA-1, or its
