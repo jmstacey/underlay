@@ -1,0 +1,224 @@
+From 8071762e71cfc234172a707e4f10eb3119abf82f Mon Sep 17 00:00:00 2001
+From: Underlay <underlay@localhost>
+Date: Sun, 27 Dec 2026 21:22:17 -0700
+Subject: [PATCH] fs: keep unchanged Mac file pages and honor Linux read-only
+ flags
+
+Port the macOS caching and read-only deltas from Underlay patch 0017 by underlay. Remember each inode file size and change stamps so CachePolicy::KeepUnchanged asks the guest to keep pages only while the host file is unchanged, and return ENOSYS from macOS flush so the guest stops retrying it; fsync is unchanged. Translate FUSE Linux O_TRUNC/O_CREAT before the macOS read-only filter and validate opendir through the same helper. Fixed-owner behavior stays on the v2 LinuxSimplifiedFixedOwner API.
+---
+ .../src/virtio/fs/macos/passthrough.rs        | 86 +++++++++++++------
+ src/devices/src/virtio/fs/read_only.rs        | 26 ++----
+ 2 files changed, 69 insertions(+), 43 deletions(-)
+
+diff --git a/src/devices/src/virtio/fs/macos/passthrough.rs b/src/devices/src/virtio/fs/macos/passthrough.rs
+index c2c9836..d89b5e6 100644
+--- a/src/devices/src/virtio/fs/macos/passthrough.rs
++++ b/src/devices/src/virtio/fs/macos/passthrough.rs
+@@ -61,6 +61,9 @@ struct InodeData {
+     // Each guest process that maps a file keeps its own handle open, so the read-only handles of
+     // an inode share one host file instead of holding one descriptor each.
+     read_only_file: Mutex<Weak<RwLock<File>>>,
++    // What the file was when the guest last opened it (size, times of change): unchanged at the
++    // next open, the pages the guest kept of it are still the file's.
++    stamp: Mutex<Option<[i64; 5]>>,
+ }
+ 
+ enum InodeHandle {
+@@ -1022,6 +1025,26 @@ impl PassthroughFs {
+         let flags = self.parse_open_flags(flags as i32);
+ 
+         let file = self.open_file(inode, flags, directory)?;
++        let unchanged = !directory && flags & libc::O_TRUNC == 0 && {
++            let mut st = MaybeUninit::<bindings::stat64>::zeroed();
++            // SAFETY: fstat initializes the supplied structure on success.
++            let res = unsafe { libc::fstat(file.read().unwrap().as_raw_fd(), st.as_mut_ptr()) };
++            res == 0 && {
++                // SAFETY: fstat succeeded, so the structure is initialized.
++                let st = unsafe { st.assume_init() };
++                let now = [
++                    st.st_size,
++                    st.st_mtime,
++                    st.st_mtime_nsec,
++                    st.st_ctime,
++                    st.st_ctime_nsec,
++                ];
++                match self.inodes.read().unwrap().get(&inode) {
++                    Some(data) => data.stamp.lock().unwrap().replace(now) == Some(now),
++                    None => false,
++                }
++            }
++        };
+ 
+         // If O_TRUNC and kill_priv (OPEN_KILL_SUIDGID), clear security.capability and suid/sgid
+         if (flags & libc::O_TRUNC) != 0 && kill_priv {
+@@ -1060,6 +1083,7 @@ impl PassthroughFs {
+             CachePolicy::Never if !directory => OpenOptions::DIRECT_IO,
+             CachePolicy::Always if directory => OpenOptions::CACHE_DIR,
+             CachePolicy::Always => OpenOptions::KEEP_CACHE,
++            CachePolicy::KeepUnchanged if !directory && unchanged => OpenOptions::KEEP_CACHE,
+             _ => OpenOptions::empty(),
+         };
+ 
+@@ -1562,6 +1586,7 @@ impl FileSystem for PassthroughFs {
+                 refcount: AtomicU64::new(2),
+                 unlinked_fd: AtomicI64::new(-1),
+                 read_only_file: Mutex::new(Weak::new()),
++                stamp: Mutex::new(None),
+             }),
+         );
+ 
+@@ -1664,6 +1689,7 @@ impl FileSystem for PassthroughFs {
+                     refcount: AtomicU64::new(1),
+                     unlinked_fd: AtomicI64::new(-1),
+                     read_only_file: Mutex::new(Weak::new()),
++                    stamp: Mutex::new(None),
+                 }),
+             );
+ 
+@@ -2466,34 +2492,15 @@ impl FileSystem for PassthroughFs {
+     fn flush(
+         &self,
+         _ctx: Context,
+-        inode: Inode,
+-        handle: Handle,
++        _inode: Inode,
++        _handle: Handle,
+         _lock_owner: u64,
+     ) -> io::Result<()> {
+-        let data = self
+-            .handles
+-            .read()
+-            .unwrap()
+-            .get(&handle)
+-            .filter(|hd| hd.inode == inode)
+-            .cloned()
+-            .ok_or_else(ebadf)?;
+-
+-        // Since this method is called whenever an fd is closed in the client, we can emulate that
+-        // behavior by doing the same thing (dup-ing the fd and then immediately closing it). Safe
+-        // because this doesn't modify any memory and we check the return values.
+-        unsafe {
+-            let newfd = libc::dup(data.file.write().unwrap().as_raw_fd());
+-            if newfd < 0 {
+-                return Err(linux_error(io::Error::last_os_error()));
+-            }
+-
+-            if libc::close(newfd) < 0 {
+-                Err(linux_error(io::Error::last_os_error()))
+-            } else {
+-                Ok(())
+-            }
+-        }
++        // A flush is for what closing a descriptor does on the host: giving up its POSIX locks,
++        // and hearing of a write that failed late. No lock is ever taken here on the guest's
++        // behalf, and a local file system has no late failure to tell of, so there is nothing to
++        // do; saying so once spares the guest a round trip at every close from then on.
++        Err(linux_error(io::Error::from_raw_os_error(libc::ENOSYS)))
+     }
+ 
+     fn fsync(
+@@ -3289,6 +3296,33 @@ mod tests {
+         assert_ne!(share.fd(first), share.fd(second));
+     }
+ 
++    #[test]
++    fn keep_unchanged_keeps_the_cache_until_the_host_file_changes() {
++        for (name, policy, expected) in [
++            ("keep-unchanged", CachePolicy::KeepUnchanged, [false, true, false]),
++            ("auto", CachePolicy::Auto, [false, false, false]),
++        ] {
++            let share = Share::with_file_and_policy(name, policy);
++            let inode = share.inode(name);
++            let keep = || {
++                let (handle, opts) = share
++                    .fs
++                    .open(CTX, inode, false, libc::O_RDONLY as u32)
++                    .unwrap();
++                share
++                    .fs
++                    .release(CTX, inode, 0, handle.unwrap(), false, false, None)
++                    .unwrap();
++                opts.contains(OpenOptions::KEEP_CACHE)
++            };
++            let first = keep();
++            let unchanged = keep();
++            fs::write(share.dir.join(name), b"changed contents").unwrap();
++            let changed = keep();
++            assert_eq!([first, unchanged, changed], expected, "{policy:?}");
++        }
++    }
++
+     #[test]
+     fn cache_policy_applies_file_and_directory_options() {
+         for (name, policy, file_options, directory_options) in [
+diff --git a/src/devices/src/virtio/fs/read_only.rs b/src/devices/src/virtio/fs/read_only.rs
+index 905a9a9..bbb8d5c 100644
+--- a/src/devices/src/virtio/fs/read_only.rs
++++ b/src/devices/src/virtio/fs/read_only.rs
+@@ -42,7 +42,9 @@ fn read_only_open_flags(flags: u32) -> io::Result<u32> {
+     if f & o_accmode != libc::O_RDONLY {
+         return Err(linux_errno::erofs());
+     }
+-    if f & libc::O_TRUNC != 0 {
++    // FUSE passes Linux flags. The inner macOS implementation translates
++    // them later, after this check. Darwin O_TRUNC is Linux O_APPEND.
++    if f & (bindings::LINUX_O_TRUNC | bindings::LINUX_O_CREAT) != 0 {
+         return Err(linux_errno::erofs());
+     }
+     #[cfg(target_os = "linux")]
+@@ -184,17 +186,7 @@ impl FileSystem for PassthroughFsRo {
+         inode: Inode,
+         flags: u32,
+     ) -> io::Result<(Option<Handle>, OpenOptions)> {
+-        let f = flags as i32;
+-        #[cfg(not(target_os = "windows"))]
+-        let o_accmode = libc::O_ACCMODE;
+-        #[cfg(target_os = "windows")]
+-        let o_accmode = fs_utils::O_ACCMODE;
+-        if f & o_accmode != libc::O_RDONLY {
+-            return Err(linux_errno::erofs());
+-        }
+-        // Force O_RDONLY on the underlying call.
+-        let ro_flags = (flags & !(o_accmode as u32)) | (libc::O_RDONLY as u32);
+-        self.inner.opendir(ctx, inode, ro_flags)
++        self.inner.opendir(ctx, inode, read_only_open_flags(flags)?)
+     }
+ 
+     fn readdir<F>(
+@@ -486,12 +478,11 @@ impl FileSystem for PassthroughFsRo {
+ mod tests {
+     #[cfg(target_os = "windows")]
+     use super::super::windows::fs_utils;
+-    use super::linux_errno;
+-    use super::read_only_open_flags;
++    use super::{bindings, linux_errno, read_only_open_flags};
+ 
+     #[test]
+     fn read_only_open_flags_allow_append() {
+-        let flags = (libc::O_RDONLY | libc::O_APPEND) as u32;
++        let flags = (libc::O_RDONLY | bindings::LINUX_O_APPEND) as u32;
+         let ro_flags = read_only_open_flags(flags).unwrap();
+ 
+         #[cfg(not(target_os = "windows"))]
+@@ -499,7 +490,7 @@ mod tests {
+         #[cfg(target_os = "windows")]
+         let o_accmode = fs_utils::O_ACCMODE;
+         assert_eq!((ro_flags as i32) & o_accmode, libc::O_RDONLY);
+-        assert_ne!((ro_flags as i32) & libc::O_APPEND, 0);
++        assert_ne!((ro_flags as i32) & bindings::LINUX_O_APPEND, 0);
+     }
+ 
+     #[test]
+@@ -511,7 +502,8 @@ mod tests {
+ 
+     #[test]
+     fn read_only_open_flags_reject_truncate() {
+-        let err = read_only_open_flags((libc::O_RDONLY | libc::O_TRUNC) as u32).unwrap_err();
++        let err =
++            read_only_open_flags((libc::O_RDONLY | bindings::LINUX_O_TRUNC) as u32).unwrap_err();
+ 
+         assert_eq!(err.raw_os_error(), linux_errno::erofs().raw_os_error());
+     }
+-- 
+2.98.0
+

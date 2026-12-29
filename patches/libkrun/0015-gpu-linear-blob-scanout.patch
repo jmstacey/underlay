@@ -1,0 +1,324 @@
+From 6c10bbd339f1d58b2f8b4e4ef5693f4f6bb05d73 Mon Sep 17 00:00:00 2001
+From: Underlay <underlay@localhost>
+Date: Sun, 27 Dec 2026 18:58:11 -0700
+Subject: [PATCH] virtio-gpu: scan out linear shared blobs on macOS
+
+Port Underlay 0003 and 0004 by seg6 through the v2 display context shared-fd path. Import linear renderer exports once per layout and reuse them for page flips and mirrors. Keep console frames on the stock framebuffer path; do not introduce a CPU copy path for blobs.
+---
+ src/devices/src/virtio/gpu/virtio_gpu.rs | 179 +++++++++++++++++++----
+ src/devices/src/virtio/gpu/worker.rs     |   7 +-
+ 2 files changed, 153 insertions(+), 33 deletions(-)
+
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index 57b468b..9724877 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -21,6 +21,8 @@ use crate::virtio::CrossDomainChannel;
+ #[cfg(target_os = "macos")]
+ use crossbeam_channel::{Sender, unbounded};
+ use krun_display::{DisplayBackend, DisplayContext, Rect, ResourceFormat};
++#[cfg(target_os = "macos")]
++use krun_display::{DmabufInfo, DmabufPlane};
+ use libc::c_void;
+ use nix::sys::stat::fstat;
+ #[cfg(target_os = "linux")]
+@@ -305,6 +307,8 @@ pub struct VirtioGpuScanout {
+     resource_id: u32,
+     width: u32,
+     height: u32,
++    #[cfg(target_os = "macos")]
++    dmabuf: Option<u32>,
+ }
+ 
+ /// The GPU state on the worker thread, which creates the display backend `B`
+@@ -318,6 +322,8 @@ pub struct VirtioGpu<B> {
+     scanouts: [Option<VirtioGpuScanout>; VIRTIO_GPU_MAX_SCANOUTS as usize],
+     displays: Box<[DisplayInfo]>,
+     display_context: B,
++    #[cfg(target_os = "macos")]
++    imports: BTreeMap<u32, Vec<(DmabufInfo, u32)>>,
+ }
+ 
+ impl<B: DisplayContext> VirtioGpu<B> {
+@@ -481,6 +487,8 @@ impl<B: DisplayContext> VirtioGpu<B> {
+             displays,
+             display_context,
+             #[cfg(target_os = "macos")]
++            imports: BTreeMap::new(),
++            #[cfg(target_os = "macos")]
+             map_sender,
+         }
+     }
+@@ -542,11 +550,7 @@ impl<B: DisplayContext> VirtioGpu<B> {
+ 
+     /// Releases guest kernel reference on the resource.
+     pub fn unref_resource(&mut self, resource_id: u32) -> VirtioGpuResult {
+-        let resource = self
+-            .resources
+-            .remove(&resource_id)
+-            .ok_or(ErrInvalidResourceId)?;
+-
++        let resource = *self.resources.get(&resource_id).ok_or(ErrInvalidResourceId)?;
+         if resource.scanouts.has_any_enabled() {
+             warn!(
+                 "The driver requested unref_resource, but resource {resource_id} has \
+@@ -555,11 +559,18 @@ impl<B: DisplayContext> VirtioGpu<B> {
+             return Err(ErrUnspec);
+         }
+ 
++        #[cfg(target_os = "macos")]
++        if let Some(imports) = self.imports.remove(&resource_id) {
++            for (_, id) in imports {
++                self.release_dmabuf(id);
++            }
++        }
+         if resource.rutabaga_external_mapping {
+             self.rutabaga.unmap(resource_id)?;
+         }
+ 
+         self.rutabaga.unref_resource(resource_id)?;
++        self.resources.remove(&resource_id);
+         Ok(OkNoData)
+     }
+ 
+@@ -573,36 +584,15 @@ impl<B: DisplayContext> VirtioGpu<B> {
+         if scanout_id as usize >= self.displays.len() {
+             return Err(ErrInvalidScanoutId);
+         }
+-        let scanout = self
+-            .scanouts
+-            .get_mut(scanout_id as usize)
+-            .ok_or(ErrInvalidScanoutId)?;
+-
+-        // If a resource is already associated with this scanout, make sure to disable
+-        // this scanout for that resource
+-        if let Some(resource_id) = scanout.as_ref().map(|scanout| scanout.resource_id) {
+-            let resource = self
+-                .resources
+-                .get_mut(&resource_id)
+-                .ok_or(ErrInvalidResourceId)?;
+-
+-            resource.scanouts.disable(scanout_id);
+-        }
+-
+         // Virtio spec: "The driver can use resource_id = 0 to disable a scanout."
+         if resource_id == 0 {
+             debug!("Disabling scanout {scanout_id:?}");
+-            *scanout = None;
+             self.display_context.disable_scanout(scanout_id)?;
++            self.bind_scanout(scanout_id, None);
+             return Ok(OkNoData);
+         }
+ 
+-        // Enable the scanout
+-        let resource = self
+-            .resources
+-            .get_mut(&resource_id)
+-            .ok_or(ErrInvalidResourceId)?;
+-        resource.scanouts.enable(scanout_id);
++        let resource = self.resources.get(&resource_id).ok_or(ErrInvalidResourceId)?;
+ 
+         let Some(format) = resource.format else {
+             warn!("Cannot use resource {resource_id} with unknown format for scanout");
+@@ -612,14 +602,87 @@ impl<B: DisplayContext> VirtioGpu<B> {
+         self.display_context
+             .configure_scanout_frame(scanout_id, width, height, format)?;
+ 
+-        *scanout = Some(VirtioGpuScanout {
++        self.bind_scanout(scanout_id, Some(VirtioGpuScanout {
+             resource_id,
+             width,
+             height,
+-        });
++            #[cfg(target_os = "macos")]
++            dmabuf: None,
++        }));
++        Ok(OkNoData)
++    }
++
++    fn bind_scanout(&mut self, id: u32, scanout: Option<VirtioGpuScanout>) {
++        let next = scanout.as_ref().map(|s| s.resource_id);
++        if let Some(old) = std::mem::replace(&mut self.scanouts[id as usize], scanout) {
++            self.resources.get_mut(&old.resource_id).unwrap().scanouts.disable(id);
++        }
++        if let Some(resource_id) = next {
++            self.resources.get_mut(&resource_id).unwrap().scanouts.enable(id);
++        }
++    }
++
++    #[cfg(target_os = "macos")]
++    pub fn set_scanout_blob(&mut self, info: super::protocol::virtio_gpu_set_scanout_blob) -> VirtioGpuResult {
++        let id = info.scanout_id;
++        let resource_id = info.resource_id;
++        if id as usize >= self.displays.len() {
++            return Err(ErrInvalidScanoutId);
++        }
++        if resource_id == 0 {
++            return self.set_scanout(id, 0, 0, 0);
++        }
++        let resource = self.resources.get(&resource_id).ok_or(ErrInvalidResourceId)?;
++        let layout = blob_layout(&info, resource.size).ok_or(ErrInvalidParameter)?;
++        let imports = self.imports.entry(resource_id).or_default();
++        let import = if let Some((_, import)) = imports.iter().find(|(l, _)| *l == layout) {
++            *import
++        } else {
++            // Keep cached page-flip buffers and all active mirror views, but
++            // don't accumulate obsolete pitches and offsets for one resource.
++            let mut stale = Vec::new();
++            imports.retain(|&(_, import)| {
++                let active = self.scanouts.iter().flatten().any(|s| s.dmabuf == Some(import));
++                if !active {
++                    stale.push(import);
++                }
++                active
++            });
++            for import in stale {
++                self.release_dmabuf(import);
++            }
++            let rutabaga_gfx::RutabagaHandle::MagmaGpuHandle(handle) = self.rutabaga.export_blob(resource_id)? else {
++                return Err(ErrInvalidParameter);
++            };
++            if handle.handle_type != RUTABAGA_HANDLE_TYPE_MEM_SHM {
++                return Err(ErrInvalidParameter);
++            }
++            let RutabagaDescriptor::Fd(fd) = handle.os_handle else {
++                return Err(ErrInvalidParameter);
++            };
++            let import = self.display_context.import_dmabuf([Some(fd), None, None, None], layout)?;
++            self.imports.get_mut(&resource_id).unwrap().push((layout, import));
++            import
++        };
++        if self.scanouts[id as usize].as_ref().and_then(|s| s.dmabuf) != Some(import) {
++            self.display_context.configure_scanout_dmabuf(id, import, None)?;
++            self.bind_scanout(id, Some(VirtioGpuScanout {
++                resource_id,
++                width: layout.width,
++                height: layout.height,
++                dmabuf: Some(import),
++            }));
++        }
+         Ok(OkNoData)
+     }
+ 
++    #[cfg(target_os = "macos")]
++    fn release_dmabuf(&mut self, id: u32) {
++        if let Err(e) = self.display_context.release_dmabuf(id) {
++            warn!("failed to release display import {id}: {e}");
++        }
++    }
++
+     // The resource can be larger than the scanout, but the frame only holds
+     // the scanout.
+     fn read_2d_resource(
+@@ -659,6 +722,11 @@ impl<B: DisplayContext> VirtioGpu<B> {
+             let Some(Some(scanout)) = self.scanouts.get(scanout_id as usize) else {
+                 continue;
+             };
++            #[cfg(target_os = "macos")]
++            if scanout.dmabuf.is_some() {
++                self.display_context.present_dmabuf(scanout_id, Some(&rect))?;
++                continue;
++            }
+             let frame_id = self.display_context.alloc_frame(scanout_id)?;
+             let read = {
+                 let buffer = self.display_context.frame_buffer(frame_id)?;
+@@ -1099,6 +1167,33 @@ impl<B: DisplayContext> VirtioGpu<B> {
+     }
+ }
+ 
++#[cfg(target_os = "macos")]
++fn blob_layout(info: &super::protocol::virtio_gpu_set_scanout_blob, size: u64) -> Option<DmabufInfo> {
++    let stride = info.strides[0];
++    let offset = info.offsets[0];
++    if info.width == 0 || info.height == 0 ||
++        u64::from(stride) < u64::from(info.width) * 4 ||
++        u64::from(offset).checked_add(u64::from(stride) * u64::from(info.height))? > size {
++        return None;
++    }
++    let fourcc = u32::from_le_bytes(match ResourceFormat::try_from(info.format).ok()? {
++        ResourceFormat::BGRA => *b"AR24",
++        ResourceFormat::BGRX => *b"XR24",
++        ResourceFormat::RGBA => *b"AB24",
++        ResourceFormat::RGBX => *b"XB24",
++        _ => return None,
++    });
++    let mut planes = [DmabufPlane::default(); 4];
++    planes[0] = DmabufPlane { stride, offset };
++    Some(DmabufInfo {
++        planes,
++        width: info.width,
++        height: info.height,
++        fourcc,
++        modifier: 0, // The macOS renderer exports linear shared memory only.
++    })
++}
++
+ // A guest-controlled `offset` that wraps `offset + size` or `base + offset` would
+ // otherwise pass the size guard and place the mmap(MAP_FIXED) out of bounds.
+ fn checked_blob_map_addr(base: u64, offset: u64, size: u64, shm_size: u64) -> Option<u64> {
+@@ -1155,6 +1250,8 @@ mod test {
+             scanouts: Default::default(),
+             displays: Box::new([]),
+             display_context: NoopDisplay,
++            #[cfg(target_os = "macos")]
++            imports: Default::default(),
+         };
+         gpu.rutabaga
+             .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
+@@ -1379,6 +1476,26 @@ mod test {
+         assert!(!scanouts.has_any_enabled());
+     }
+ 
++    #[test]
++    #[cfg(target_os = "macos")]
++    fn linear_blob_layout_checks_stride_offset_and_size() {
++        let mut info = super::super::protocol::virtio_gpu_set_scanout_blob {
++            width: 64,
++            height: 8,
++            format: krun_display::ResourceFormat::BGRX as u32,
++            strides: [512, 0, 0, 0],
++            offsets: [256, 0, 0, 0],
++            ..Default::default()
++        };
++        let required = 256 + 512 * 8;
++        let layout = super::blob_layout(&info, required).unwrap();
++        assert_eq!(layout.fourcc, u32::from_le_bytes(*b"XR24"));
++        assert_eq!((layout.planes[0].stride, layout.planes[0].offset), (512, 256));
++        assert!(super::blob_layout(&info, required - 1).is_none());
++        info.strides[0] = 255;
++        assert!(super::blob_layout(&info, u64::MAX).is_none());
++    }
++
+     #[test]
+     fn test_read_2d_resource_larger_than_scanout() {
+         use super::{VirtioGpu, VirtioGpuResource, VirtioGpuScanout};
+@@ -1429,6 +1546,8 @@ mod test {
+             resource_id: 1,
+             width: 2,
+             height: 2,
++            #[cfg(target_os = "macos")]
++            dmabuf: None,
+         };
+         let mut frame = [0u8; 2 * 2 * 4];
+         VirtioGpu::<crate::display::NoopDisplay>::read_2d_resource(
+diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
+index 672776f..5352729 100644
+--- a/src/devices/src/virtio/gpu/worker.rs
++++ b/src/devices/src/virtio/gpu/worker.rs
+@@ -384,9 +384,10 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+                     mem,
+                 )
+             }
+-            GpuCommand::SetScanoutBlob(_info) => {
+-                panic!("virtio_gpu: GpuCommand::SetScanoutBlob unimplemented");
+-            }
++            #[cfg(target_os = "macos")]
++            GpuCommand::SetScanoutBlob(info) => virtio_gpu.set_scanout_blob(info),
++            #[cfg(not(target_os = "macos"))]
++            GpuCommand::SetScanoutBlob(_) => Err(GpuResponse::ErrUnspec),
+             GpuCommand::ResourceMapBlob(info) => {
+                 let resource_id = info.resource_id;
+                 let offset = info.offset;
+-- 
+2.98.0
+

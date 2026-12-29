@@ -7,9 +7,9 @@
 //
 // The format is settled once, when the image is made or chosen, and never
 // changed at boot: a guest can write anything into a raw image, a qcow2
-// header naming one of the Mac's files included (see krun_add_disk2's
-// security note). For the same reason a qcow2 image that names another
-// file (a backing file, an external data file) is refused.
+// header naming one of the Mac's files included. For the same reason a
+// qcow2 image that names another file (a backing file, an external data
+// file) is refused.
 import Foundation
 
 struct AttachedDisk: Codable, Equatable, Identifiable {
