@@ -34,3 +34,8 @@ check-mode:
 			echo "Set SIGN_IDENTITY to a persistent local signing identity; see docs/building.md." >&2; exit 1; fi ;; \
 		release) ;; \
 		*) echo "BUILD_MODE must be dev or release" >&2; exit 1 ;; esac
+
+.PHONY: release
+export VERSION
+release:
+	@dist/start-release.sh

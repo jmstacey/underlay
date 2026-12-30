@@ -71,7 +71,8 @@ final class USBAttachments {
         guard Ask.run(ask) == .alertFirstButtonReturn, Boot.current == boot,
               !app.stopping, !app.restarting else { return }
         let choices = try? await Task.detached { try USBChoice.scan() }.value
-        guard Boot.current == boot, app.guestState.run == .running, !app.restarting else { return }
+        guard Boot.current == boot, app.guestState.run == .running,
+              !app.stopping, !app.restarting else { return }
         guard let choices, let current = device.current(in: choices) else {
             return report("The device is unavailable. Reopen USB Devices and select it again.")
         }
@@ -138,7 +139,7 @@ final class USBAttachments {
         let ask = NSAlert()
         ask.alertStyle = .warning
         ask.messageText = targets.count == 1 ? "Take Back USB Device?" : "Take Back \(targets.count) USB Devices?"
-        ask.informativeText = "Eject any mounted volumes in Linux first. Taking a device back is like unplugging it, not unmounting it."
+        ask.informativeText = "Eject any volumes in Linux first. Taking a device back disconnects it immediately. Unsaved changes may be lost."
         ask.addButton(withTitle: "Take Back")
         ask.addButton(withTitle: "Cancel")
         guard Ask.run(ask) == .alertFirstButtonReturn, Boot.current == boot else { return }

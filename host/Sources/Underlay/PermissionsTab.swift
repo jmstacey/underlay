@@ -67,7 +67,7 @@ extension Permissions.Privacy {
         switch self {
         case .accessibility: "Send shortcuts like ⌘Tab and ⌘Space to Linux."
         case .microphone: "Let Linux apps use the Mac’s microphone."
-        case .camera: "Camera access stays off until you enable it in Sharing."
+        case .camera: "Turn on the camera for each machine in Sharing."
         }
     }
 }
@@ -81,7 +81,7 @@ struct PermissionsTab: View {
     var body: some View {
         SettingsPage {
             SettingsGroup("macOS access", note: model.access.granted ? nil :
-                "You can create and import machines without granting access. Allow the features you want to use.") {
+                "All three permissions are optional. You can create or import a machine without them.") {
                 ForEach(Permissions.Privacy.allCases, id: \.self) { item in
                     LabeledContent {
                         AccessAction(item: item, status: model.access.status(item), refresh: model.refreshPermissions)
@@ -95,7 +95,7 @@ struct PermissionsTab: View {
                 Toggle(isOn: $touch.enabled) {
                     Text("Use Touch ID in Linux")
                     Text(touch.available
-                         ? "Unlock the screen and approve administrator requests."
+                         ? "Unlock Linux and approve administrator requests."
                          : "Set up Touch ID on this Mac first.")
                 }
                 .disabled(!touch.available && !touch.enabled)

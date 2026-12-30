@@ -5,188 +5,115 @@
 <h1 align="center">Underlay</h1>
 
 <p align="center">
-  Linux on an Apple silicon Mac, full screen, as a single Mac app.
+  A full Linux desktop on your Apple silicon Mac.
 </p>
 
-Underlay runs Arch Linux, Fedora, Ubuntu or Debian in a virtual machine
-and gives it the whole display, the keyboard and the trackpad. Linux renders on the Mac's
-GPU at the panel's refresh rate. macOS keeps running underneath and
-provides the drivers, the GPU and power management, and it is one
-keystroke away.
+Run Arch Linux, Fedora, Ubuntu or Debian in a virtual machine. Give Linux
+the whole screen and press **⌃⌥⌘H** to switch back to macOS. Your Linux
+apps keep running. Press the same shortcut to go back.
 
-You can create or import a machine without granting macOS permissions.
-Enable **Accessibility** for system shortcuts and **Microphone** or **Camera**
-as needed in **Settings → Permissions**. Camera sharing stays off until
-you enable it for a machine.
-
-On first run, hold **Control–Option–Command** and press **H**. Release
-the keys to continue. This shortcut switches between Linux and macOS.
-To practice again, open **Settings → Shortcuts → Practice Switching**.
-
-Choose a distribution and desktop, then create a Linux account. Underlay
-downloads the image, prepares the disk and shows the live Linux console
-during installation. Click the preview to open Linux.
-
-To add another machine, click **+** beside **Machines** or choose
-**File → New Machine** (⌘N). You can browse distributions while Linux
-runs. Underlay asks before powering off the running machine.
-
-## Library and settings
-
-Select a machine to see its current resources and sharing status in
-**Overview**. **Sharing** controls folders, the camera and USB devices.
-**Resources** covers processors, memory, disk, additional disks,
-networking and nested virtualization. **Displays** sets a layout for this machine. **Snapshots**
-saves and restores its disk while the machine is off.
-
-Open **Settings** at the bottom of the sidebar for preferences that apply
-across machines. Choose **Permissions**
-for Mac access and Touch ID in Linux, **Integrations** for the clipboard,
-Mac apps and port forwarding, or **Display Defaults** for the shared layout.
-A restart prompt names the affected machine and the changes still pending.
-
-To troubleshoot graphics or startup problems, open **Settings → General**
-and choose **Review** under **Diagnostics**. You can inspect the report
-before saving it locally. Underlay never sends it automatically.
-
-If you’ve set up Touch ID on the Mac, Linux uses it by default for
-administrator requests and screen unlock. You can still use your Linux
-password. Saving a disk unlock key in Keychain is a separate choice.
-
-By default, Linux displays the current Music or Spotify track and can
-control playback. macOS may ask for permission the first time you use
-a playback control. Turn this off in **Settings → Integrations**.
-
-Nested virtualization is off by default because it can slow down Linux
-even when no inner VM is running. To use KVM on a supported Mac, turn
-on **Resources → Nested virtualization** and restart the machine.
-
-## Features
-
-| Area | What Underlay provides |
-|---|---|
-| Display | A Wayland desktop at the panel's native resolution and 120 Hz, paced by the Mac's vsync. External displays are supported. |
-| Graphics | Vulkan 1.4 on the Mac's GPU through Venus and KosmicKrisp, and OpenGL 4.6 through Zink. |
-| Input | Every key reaches Linux, including system shortcuts and media keys. The trackpad is passed through as a multitouch touchpad, so scrolling, tapping and gestures are handled by libinput. Set mouse acceleration and scroll direction in Linux. |
-| Distributions | Arch Linux, Fedora 45, Ubuntu 26.04 LTS and Debian 13, each installed from the distribution's own image and checked against its signature. A Linux disk image you already have can be imported. |
-| Boot | Direct kernel boot on every distribution. Encrypted disks unlock before Linux starts its services. |
-| Hardware | Sound, the microphone, networking, the battery, the lid, sleep, the clock and the time zone. |
-| Storage | A sparse disk that grows on demand. New installations can use LUKS2 with a passphrase and optional Touch ID. Up to eight additional qcow2 or raw disks, either new or existing images, which Linux sees at `/dev/disk/by-id/virtio-NAME`. |
-| Shared folders | Edit access under Sharing while Linux runs. Close files in Linux and retry if a folder is busy. Add up to four new folders per boot. Restart for additional folders or to reuse a removed name. |
-| Camera and microphone | Set [camera sharing](docs/camera.md) per machine, even while it’s off. Microphone permission applies to all machines. Manage macOS access in **Settings → Permissions**. |
-| Virtualization | Enable KVM under Resources for any distribution on supported Macs. |
-| Clipboard | One clipboard for text and images, synchronised when switching between Linux and macOS. |
-| Gamepads | Use up to four [Mac controllers](docs/peripherals.md) while Linux has focus. |
-| Networking | Forward Linux ports to `localhost` on the Mac or [bridge to the LAN](docs/architecture.md#port-forwarding) without sudo. |
-| Command line | `underlay CMD` runs a command in Linux from the Mac's terminal. `mac-open` in Linux opens a URL, a shared file or a Mac application. |
-| Desktop integration | Mac applications in the Linux launcher, Linux notifications on the Mac, the Mac's media player exposed over MPRIS, and Touch ID for `sudo`, polkit and the lock screen. |
-| Machines | Keep multiple installations and run one at a time. Choose GNOME, KDE Plasma or a console on any distribution. Arch Linux also offers Hyprland. |
-
-### Known limitations
-
-- [USB sharing](docs/peripherals.md) is available directly from the USB Devices menu with macOS administrator approval, or through a Terminal command. USB audio and video transfers are unsupported.
-- Video decoding is not hardware accelerated.
-- Machines made with the old Arch EFI boot path require their original version of Underlay.
+Linux uses your Mac’s GPU and gets multitouch input from the trackpad.
+You can keep a Mac app on one display and Linux on another, or run Linux
+in a window.
 
 ## Requirements
 
-- A Mac with Apple silicon
-- macOS 27 or later
-- A network connection for the first run, which downloads between 1 and 3 GB
-  depending on the desktop chosen
+You need a Mac with Apple silicon, macOS 26 or later and an internet
+connection. The first installation downloads about 1–3 GB, depending on
+the desktop you choose.
 
 ## Installation
 
-1. Download `Underlay.dmg` from the
-   [latest release](https://github.com/seg6/underlay/releases/latest).
-2. Drag Underlay to the Applications folder and open it.
-3. macOS blocks the first launch. Allow it from Terminal:
+1. Download [Underlay.dmg](https://github.com/seg6/underlay/releases/latest/download/Underlay.dmg),
+   open it and drag Underlay to Applications.
+2. Open Underlay. If macOS blocks it, go to **System Settings → Privacy &
+   Security** and choose **Open Anyway**.
+3. Practice switching. Hold **Control, Option and Command**, press **H**,
+   then release the keys.
+4. Choose a distribution and a desktop. Create your Linux account and
+   decide whether to [encrypt the disk](docs/using.md#disk-encryption).
+5. Choose **Create Machine**. For an encrypted disk, choose **Set Passphrase**,
+   enter your passphrase and choose **Create Encrypted Machine**.
+6. Follow the installation in the console. When Linux starts, click
+   the preview to open your desktop, login screen or console.
 
-   ```sh
-   xattr -dr com.apple.quarantine /Applications/Underlay.app
-   ```
-
-   Or open System Settings, go to Privacy & Security and choose Open Anyway.
-4. Follow the first-run window. Setup takes a few minutes, most of it
-   downloading packages.
+To send shortcuts such as **⌘Tab** to Linux, allow **Accessibility** in
+**Underlay → Settings → Permissions**. You can set up Linux without it.
+[Microphone](docs/peripherals.md#sound) and [camera access](docs/camera.md) are optional too.
 
 ## Usage
 
-Press **⌃⌥⌘W** to switch between full screen and resizable windows while
-Linux is running. All Linux displays switch together. Your apps stay open
-and each window returns to its previous size and position.
-
-In full screen, push the pointer against the middle of the top edge and
-choose **Exit Full Screen**. In a window, choose **Enter Full Screen** in
-the toolbar. You can also use the Underlay menu bar icon on the Mac.
-
-Underlay sends keys to Linux and reserves these Control-Option-Command shortcuts.
+Hold **⌃⌥⌘** in Linux to see the main shortcuts. To practice switching
+again, open **Settings → Shortcuts → Practice Switching**.
 
 | Shortcut | Action |
 |---|---|
 | ⌃⌥⌘H | Switch between Linux and macOS |
-| ⌃⌥⌘W | Enter or exit full screen |
-| ⌃⌥⌘, | Open Underlay's settings |
-| ⌃⌥⌘S | Suspend Linux and switch to macOS |
+| ⌃⌥⌘W | Enter or exit full screen on all Linux displays |
+| ⌃⌥⌘D | Switch just the display under the pointer in full screen with multiple displays |
+| ⌃⌥⌘, | Open Underlay settings |
+| ⌃⌥⌘S | Suspend Linux and return to macOS |
 | ⌃⌥⌘R | Restart Linux |
 | ⌃⌥⌘Q | Power off Linux and return to the library |
-| ⌃⌥⌘D | Switch the display under the pointer between systems in full screen with multiple displays |
 | ⌃⌥⌘F | Show or hide frame statistics |
 
-Hold Control–Option–Command in Linux to see the keys for switching to
-macOS, changing window mode, opening Settings, suspending, restarting
-and powering off.
-Open **Settings → Shortcuts** for the full list.
+To create another machine, choose **File → New Machine** (⌘N). You can
+keep several machines in the library and run one at a time.
 
-Closing a window leaves Underlay in the menu bar. Choose **Open Linux**
-to return to a running machine. **Suspend** in Linux or Underlay pauses
-the Linux desktop and leaves macOS awake. Choose **Resume Linux** or
-press ⌃⌥⌘H to return. Linux system services can still run while suspended.
-**Power Off** returns to the library. **Power Off Linux and Quit** exits Underlay.
+## Features
 
-During your first installation, you can add the `underlay` command to
-Terminal on the Mac. You can also install it later in **Settings → General
-→ Terminal**. Underlay creates a link at `/usr/local/bin/underlay` and
-leaves existing files alone. Once Linux is running, try these commands in
-Terminal.
+- **Desktops.** Choose GNOME, KDE Plasma or a console on Arch Linux,
+  Fedora 45, Ubuntu 26.04 LTS or Debian 13. Arch also offers Hyprland.
+  You can [import an ARM64 disk](docs/using.md#import-a-disk) with its existing accounts.
+- **Graphics.** Run Wayland at native resolution, including 120 Hz on compatible
+  displays. Vulkan uses Venus and KosmicKrisp. OpenGL runs through
+  Zink. Video decoding uses the CPU.
+- **Input.** Linux handles trackpad gestures, scrolling and mouse
+  acceleration. You can also use media keys and up to four
+  [game controllers](docs/peripherals.md#gamepads).
+- **Mac integration.** Copy text and images between systems, launch Mac
+  apps from Linux and see Linux notifications on your Mac. Use Touch ID
+  for screen unlock and administrator requests.
+- **Development.** Share a project folder, run `underlay make` in Mac
+  Terminal and connect to a Linux server at `localhost`. On supported
+  Macs you can enable KVM to run another VM inside Linux.
+- **Storage.** Create an encrypted system disk, take snapshots and attach
+  up to eight additional raw or qcow2 disks.
+- **Devices.** Linux gets sound, battery status, lid events and the Mac’s
+  clock. [USB sharing](docs/peripherals.md#usb-device-handoff-experimental)
+  is experimental; share a device directly from the USB Devices menu
+  with macOS administrator approval, or use Terminal. USB audio and
+  video transfers aren’t supported.
 
-```sh
-underlay                  # a login shell in Linux
-underlay make -j8         # run one command; the exit status is the command's
-tar c . | underlay tar x  # pipes work in both directions
-```
+Update Linux packages with `pacman`, `dnf` or `apt` as usual. Underlay
+supplies the kernel, matching modules and guest tools for all four
+distributions. See [how updates work](docs/architecture.md#guest-package-updates).
 
-To protect a new machine, choose **Encrypt** under **Disk encryption** during setup. Keep
-the disk passphrase safe. Changing your Linux password does not change it.
-Encryption is available for all four distributions during creation.
-Imported and existing disks are left as they are. [What encryption covers](docs/security.md#disk-encryption).
+## Library and settings
 
-The guest is an ordinary installation of its distribution, updated with
-`pacman`, `dnf` or `apt` as usual. Underlay supplies and updates the kernel,
-its modules and the guest tools for every distribution.
+Select a machine to change its **Sharing**, **Resources** or **Displays**,
+or to manage **Snapshots**. Open **Settings** at the bottom of the sidebar
+for options that apply across machines.
+
+[Using Underlay](docs/using.md) covers the controls, shared folders,
+Terminal commands, networking and disk recovery.
 
 ## Building from source
 
-Building needs Xcode's command-line tools, Rust and a few Homebrew
-packages on the Mac, and an Arch Linux ARM machine for the guest kernel
-and packages. [docs/building.md](docs/building.md) has the full
-instructions.
-
-```sh
-vendor/build.sh     # libkrun, virglrenderer and KosmicKrisp with this project's patches
-dist/dev-build.sh   # underlayd and the app
-```
+See the [build guide](docs/building.md) for prerequisites, signing and
+the first build. Use `make` for the full development app or `make host-only`
+for the Mac components.
 
 ## Documentation
 
-| Document | Contents |
+| Guide | What it covers |
 |---|---|
-| [Architecture](docs/architecture.md) | The components, the repository layout and how each subsystem works |
-| [Building](docs/building.md) | Building the host, the guest packages, the disk image and the app bundle |
-| [Design decisions](docs/design.md) | The significant technical choices and the alternatives that were considered |
-| [Security](docs/security.md) | The trust boundary between the guest and the host |
-| [Patches](docs/patches.md) | The patches carried on libkrun, virglrenderer, Mesa and the Linux kernel |
-| [Benchmarking](docs/benchmarking.md) | The measurement harness and its suites |
+| [Architecture](docs/architecture.md) | How the Mac app, virtual machine and Linux services work together |
+| [First run](docs/first-run.md) | How setup detects a working desktop and recovers from interrupted installs |
+| [Design decisions](docs/design.md) | Why Underlay boots its own kernel and how it handles graphics and input |
+| [Security](docs/security.md) | What Linux can access on your Mac and what disk encryption protects |
+| [Patches](docs/patches.md) | Changes to libkrun, virglrenderer, Mesa and the Linux kernel |
+| [Benchmarking](docs/benchmarking.md) | How to measure startup, latency, frame delivery and power use |
 
 ## Support
 

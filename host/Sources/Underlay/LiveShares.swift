@@ -95,7 +95,7 @@ final class LiveShares {
         uncertain[name] = request
         if request.mode == "query" {
             blocked.insert(name)
-            messages[name] = "Access unconfirmed. Check again or restart Linux."
+            messages[name] = "Couldn’t confirm access. Check again or restart Linux."
         }
         advance()
     }
@@ -127,9 +127,9 @@ final class LiveShares {
             case "busy": messages[name] = "Close files and terminals using this folder in Linux, then retry."
             case "unmounted":
                 remount.insert(name)
-                messages[name] = "Linux couldn’t mount the folder. Retry to mount it."
-            case "conflict": messages[name] = "The mount point is in use. Restart to apply the change."
-            case "unavailable": messages[name] = "Restart to apply this change."
+                messages[name] = "Linux couldn’t mount this folder. Try again."
+            case "conflict": messages[name] = "The mount point is busy. Restart Linux to apply the change."
+            case "unavailable": messages[name] = "Restart Linux to apply this change."
             default: messages[name] = "Couldn’t change access. Retry or restart Linux."
             }
         }
