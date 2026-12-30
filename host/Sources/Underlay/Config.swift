@@ -119,6 +119,12 @@ enum Config {
         }
     }
 
+    /// Off: no library previews are taken, and saved ones are removed.
+    static var previews: Bool {
+        get { flag("previews", default: true) }
+        set { d.set(newValue, forKey: "previews") }
+    }
+
     /// The disk's size on the Mac: the blocks it has, not its length.
     static var diskUsedBytes: UInt64 {
         Machines.current.diskUsedBytes
