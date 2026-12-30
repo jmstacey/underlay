@@ -6,8 +6,8 @@ private driver. The test needs the same tools as `tests/mesa/run.sh`.
 Use `--stress` for 100 additional process launches in groups sharing a
 cache directory, with up to four clients in flight.
 
-The probe creates a temporary Mesa cache and chooses the multi-file
-backend for fault injection. It checks all of the following.
+The probe uses a temporary Mesa cache. It selects the multi-file backend
+so it can corrupt individual entries and check how the driver recovers.
 
 - Compute pipelines can be recreated while the originals are live,
   even with the disk cache disabled. Different specialization constants

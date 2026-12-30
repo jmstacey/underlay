@@ -23,6 +23,13 @@ echo damage >> "$copy/Contents/Helpers/underlay-usb"
 if "${verify[@]}" "$copy"; then echo "accepted a corrupted helper"; exit 1; fi
 cp "$app/Contents/Helpers/underlay-usb" "$copy/Contents/Helpers/"
 
+# Changing only the application minimum must also fail verification.
+plutil -replace LSMinimumSystemVersion -string 27.0 "$copy/Contents/Info.plist"
+codesign -f -s - "$copy"
+if "${verify[@]}" "$copy" 2>"$tmp/error"; then echo "accepted a macOS 27 minimum"; exit 1; fi
+grep -Fx 'expected macOS 26.0 deployment target' "$tmp/error"
+cp "$app/Contents/Info.plist" "$copy/Contents/"
+
 # A correctly signed helper can still be linked against the wrong ABI.
 vmm=$copy/Contents/Helpers/underlayd
 install_name_tool -change @rpath/libkrun.2.dylib @rpath/libkrun.dylib "$vmm"

@@ -25,9 +25,9 @@ func usage() -> Never {
     usage: underlay-usb list
            sudo underlay-usb attach --socket PATH --pid PID VENDOR:PRODUCT@LOCATION-ENTRY
 
-    list shows the Mac's USB devices. attach gives one to the running Linux
-    machine until the program is stopped (Control-C) or the device is
-    unplugged. Copy the command for this session from Sharing.
+    Use list to see USB devices on your Mac. Copy the attach command from
+    Sharing in Underlay. Linux gets exclusive access until you unplug the
+    device or stop the command. Eject volumes in Linux before pressing Control-C.
     """)
     exit(2)
 }
@@ -37,7 +37,7 @@ func connect(to path: String, owner: uid_t, pid: pid_t) -> Int32 {
     var address = sockaddr_un()
     address.sun_family = sa_family_t(AF_UNIX)
     let capacity = MemoryLayout.size(ofValue: address.sun_path)
-    guard path.utf8.count < capacity else { fail("\(path): too long for a socket's path") }
+    guard path.utf8.count < capacity else { fail("Socket path too long: \(path)") }
     withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
     let length = socklen_t(MemoryLayout<sockaddr_un>.size)
     let result = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, length) } }
@@ -80,9 +80,9 @@ case "attach":
         offer += [UInt8(value >> 24), UInt8(value >> 16 & 0xff), UInt8(value >> 8 & 0xff), UInt8(value & 0xff)]
     }
     guard Wire.writeAll(fd, Data(offer)), let answer = Wire.readExactly(fd, 1) else {
-        fail("the machine's agent did not answer: is it one that knows USB devices?")
+        fail("The Linux agent didn’t respond. Check the underlay-agent log in Linux.")
     }
-    guard answer[0] == 0 else { fail("Linux would not take the device: no free port, or no vhci_hcd in its kernel") }
+    guard answer[0] == 0 else { fail("Linux refused the device. Check for a free USB/IP port and the vhci_hcd module.") }
     // Linux must acknowledge before handing the stream to vhci. If the
     // kernel refuses that handoff, the agent sends REFUSED and closes.
     // Wait for the first USB/IP command before taking the device. Leave
@@ -118,7 +118,7 @@ case "attach":
         device.close()
         fail("Cannot drop administrator privileges.")
     }
-    say("Connecting \(found.name) to Linux. Press Control-C to release it.")
+    say("Connecting \(found.name) to Linux. Eject any volumes in Linux before pressing Control-C to disconnect.")
 
     // Either way out gives the device back to macOS.
     signal(SIGINT, SIG_IGN)
@@ -132,7 +132,7 @@ case "attach":
     let server = Server(socket: fd, device: device, queue: queue)
     Thread.detachNewThread {
         server.run()
-        say("Linux let go of \(found.name)")
+        say("Linux released \(found.name)")
         session.stop()
     }
     withExtendedLifetime(sources) { dispatchMain() }

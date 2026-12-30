@@ -65,7 +65,7 @@ final class USBAttachments {
         defer { busy = false }
         let ask = NSAlert()
         ask.messageText = "Share \(device.name) with Linux?"
-        ask.informativeText = "Unmount any Mac volumes first. Review and run the command in Terminal to give Linux exclusive access. Linux can write to this device."
+        ask.informativeText = "Eject any volumes on this device in macOS first. Review the command before running it in Terminal. Linux will have exclusive access and can write to the device."
         ask.addButton(withTitle: "Copy Attach Command")
         ask.addButton(withTitle: "Cancel")
         guard Ask.run(ask) == .alertFirstButtonReturn else { return }
@@ -93,7 +93,7 @@ final class USBAttachments {
         let ask = NSAlert()
         ask.alertStyle = .warning
         ask.messageText = targets.count == 1 ? "Take Back USB Device?" : "Take Back \(targets.count) USB Devices?"
-        ask.informativeText = "Eject any mounted volumes in Linux first. Taking a device back is like unplugging it, not unmounting it."
+        ask.informativeText = "Eject any volumes in Linux first. Taking a device back disconnects it immediately. Unsaved changes may be lost."
         ask.addButton(withTitle: "Take Back")
         ask.addButton(withTitle: "Cancel")
         guard Ask.run(ask) == .alertFirstButtonReturn, Boot.current == boot else { return }

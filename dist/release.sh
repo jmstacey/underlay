@@ -9,7 +9,7 @@
 # logged in, and a clean tree whose head is pushed: the tag names what
 # anyone can fetch, and the image should be built from it. -d makes a draft,
 # which nobody sees until it is published; the build workflow does that for
-# a pushed tag.
+# a release commit.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -46,7 +46,7 @@ the first launch; allow it with
     xattr -dr com.apple.quarantine /Applications/Underlay.app
 
 or under System Settings, Privacy & Security, Open Anyway. Apple silicon,
-macOS 27 or later.
+macOS 26 or later.
 
 \`Underlay.dmg\` sha256 \`$sum\`, built from $head.
 NOTES

@@ -301,7 +301,7 @@ final class App: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         if !options.windowed, !away {
             // Nothing of macOS shows while the guest is in front.
-            NSApp.presentationOptions = App.guestPresentation
+            NSApp.presentationOptions = App.guestPresentation(captured: capture.on)
         }
         if !options.background, !away { NSApp.activate() }
         syncScreens(initial: true)
@@ -652,7 +652,7 @@ final class App: NSObject, NSApplicationDelegate {
                             NSLog("Underlay: Linux update failed, returning to the saved platform")
                             return self.reboot()
                         }
-                        return self.startupFailed(PlatformFailure("Linux did not confirm the update. The original disk is unchanged. The attempted boot is in Snapshots. Retry or open the original disk with its previous Underlay version."))
+                        return self.startupFailed(PlatformFailure("Linux didn’t confirm the update. Your original disk is unchanged. The copy used for the update is in Snapshots. Try again or open the original with your previous version of Underlay."))
                     }
                 }
                 if self.restarting, !self.stopping {
@@ -722,7 +722,7 @@ final class App: NSObject, NSApplicationDelegate {
         releasePointer()
         if library?.isVisible == true { library?.window.close() }
         options.windowed.toggle()
-        NSApp.presentationOptions = options.windowed ? [] : App.guestPresentation
+        NSApp.presentationOptions = options.windowed ? [] : App.guestPresentation(captured: capture.on)
         let machine = options.bundled ? Machines.current : nil
         var changes: [Proto.DisplayState] = []
         for (slot, window) in windows {
@@ -1027,6 +1027,7 @@ final class App: NSObject, NSApplicationDelegate {
                                                fallback: Screens.cursorParkingPoint(in: screen.frame))
         capture.begin(park: park.map(globalPoint), sampledAt: sampledAt)
         guard capture.on else { return }
+        NSApp.presentationOptions = App.guestPresentation(captured: true)
         placeGuestPointer(at: pointer)
         recordDesktop(.capture)
         for window in windows.values {
@@ -1089,6 +1090,7 @@ final class App: NSObject, NSApplicationDelegate {
             return globalPoint(w.convertPoint(toScreen: w.view.convert(sample.point, to: nil)))
         }
         capture.end(at: point)
+        NSApp.presentationOptions.remove(.disableProcessSwitching)
         recordDesktop(.release)
         windows.values.forEach { $0.view.overlay.show(false); $0.view.refreshCursor() }
     }
@@ -1357,7 +1359,7 @@ final class App: NSObject, NSApplicationDelegate {
         } else {
             let alert = NSAlert()
             alert.messageText = "This machine is already running"
-            alert.informativeText = "Another program is using its disk. Quit that program, then open Underlay again."
+            alert.informativeText = "Another process is using this disk. Close it before starting the machine again."
             Ask.run(alert)
         }
         vmGone()
@@ -1384,7 +1386,7 @@ final class App: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Linux stopped unexpectedly"
-        var text = "The virtual machine exited with \(how). As after a power cut, anything not yet saved to disk is lost."
+        var text = "The virtual machine exited with \(how). You may have lost unsaved work."
         if options.bundled, let log = try? String(contentsOf: Bundled.underlaydLog, encoding: .utf8) {
             let tail = log.split(separator: "\n").suffix(6).joined(separator: "\n")
             if !tail.isEmpty { text += "\n\n" + tail }
@@ -1395,7 +1397,7 @@ final class App: NSObject, NSApplicationDelegate {
         if options.bundled { alert.addButton(withTitle: "Show Logs") }
         switch Ask.run(alert) {
         case .alertFirstButtonReturn:
-            if !options.windowed, guestVisible { NSApp.presentationOptions = App.guestPresentation }
+            if !options.windowed, guestVisible { NSApp.presentationOptions = App.guestPresentation(captured: capture.on) }
             reboot()
         case .alertThirdButtonReturn:
             NSWorkspace.shared.activateFileViewerSelecting([Bundled.underlaydLog, Bundled.consoleLog])

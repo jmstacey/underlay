@@ -1,7 +1,6 @@
-Underlay 0.3.0
+Underlay demo and screenshots (0.3.0)
 
-The setup and library views were captured from Underlay on macOS with
-sample machines. The demo combines a ScreenCaptureKit window recording,
+The setup and library screenshots show sample machines on macOS. The demo combines a ScreenCaptureKit window recording,
 Fedora Linux 45 with KDE Plasma in Underlay, and the Arch Linux Hyprland
 and macOS sequence from the original Underlay demo. The spinning cube
 is the Vulkan Tools vkcube sample.

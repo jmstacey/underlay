@@ -145,7 +145,7 @@ final class Webcam: NSObject, WebcamRouting, AVCaptureVideoDataOutputSampleBuffe
             self?.queue.async { [weak self] in self?.refreshDevice() }
         }
         if camera.isSuspended {
-            problem = "The built-in camera is suspended. Open the lid to resume sharing."
+            problem = "Open the lid to resume sharing the built-in camera."
             return
         }
         problem = nil
@@ -207,7 +207,7 @@ final class Webcam: NSObject, WebcamRouting, AVCaptureVideoDataOutputSampleBuffe
             guard done, let self, let link, connection === link else { return }
             readingRequest = false
             guard error == 0, let byte = data?.first, let request = WebcamRequest(rawValue: byte) else {
-                retry("The Linux camera receiver disconnected.")
+                retry("Linux disconnected from the camera.")
                 return
             }
             problem = nil
@@ -234,7 +234,7 @@ final class Webcam: NSObject, WebcamRouting, AVCaptureVideoDataOutputSampleBuffe
                 // Listen for STOP or EOF while AVFoundation starts.
                 receive(from: link)
                 if session == nil, !startCapture() {
-                    captureFailed("The built-in camera could not start.")
+                    captureFailed("Couldn’t start the built-in camera.")
                 }
             }
         }
@@ -288,7 +288,7 @@ final class Webcam: NSObject, WebcamRouting, AVCaptureVideoDataOutputSampleBuffe
             if !session.isRunning {
                 self.queue.async { [weak self] in
                     guard let self, self.session === session else { return }
-                    captureFailed("The built-in camera could not start.")
+                    captureFailed("Couldn’t start the built-in camera.")
                 }
             }
         }

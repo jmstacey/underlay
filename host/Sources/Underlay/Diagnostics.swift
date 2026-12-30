@@ -119,7 +119,7 @@ struct DiagnosticPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Diagnostic Report").font(.title2.weight(.semibold))
-            Text("Review the details before sharing. Underlay sends nothing automatically.")
+            Text("Check the report before sharing it. Underlay won’t send it automatically.")
                 .foregroundStyle(.secondary)
             AppScrollView {
                 Text(report.text).font(.system(.callout, design: .monospaced))
