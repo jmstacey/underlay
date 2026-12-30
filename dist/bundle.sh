@@ -40,9 +40,14 @@ mkdir -p "$c/MacOS" "$c/Helpers" "$c/Frameworks" "$c/Resources/vulkan"
 
 cp "$root/host/.build/release/underlay-usb" "$c/Helpers/"
 cp "$root/host/.build/release/Underlay" "$c/MacOS/Underlay"
+framework=$root/host/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework
+[ -d "$framework" ] || { echo "Sparkle.framework missing; build the Swift package first" >&2; exit 1; }
+ditto "$framework" "$c/Frameworks/Sparkle.framework"
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$c/MacOS/Underlay"
 cp "$root/target/release/underlayd" "$root/target/release/underlay" "$prefix/bin/gvproxy" "$c/Helpers/"
 cp "$root/host/.build/release/underlay-netd" "$c/Helpers/"
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
+version=${_APP_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid app version: $version" >&2; exit 1; }
 cat > "$c/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -64,6 +69,14 @@ cat > "$c/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
+if [[ $name == Underlay && ( -n ${SPARKLE_PUBLIC_KEY:-} || -n ${SPARKLE_FEED_URL:-} ) ]]; then
+    [[ -n ${SPARKLE_PUBLIC_KEY:-} && ${SPARKLE_FEED_URL:-} == https://* ]] ||
+        { echo "Set SPARKLE_PUBLIC_KEY and an HTTPS SPARKLE_FEED_URL together" >&2; exit 1; }
+    /usr/libexec/PlistBuddy -c "Add :SUAllowsAutomaticUpdates bool false" "$c/Info.plist"
+    /usr/libexec/PlistBuddy -c "Add :SUEnableAutomaticChecks bool false" "$c/Info.plist"
+    /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $SPARKLE_PUBLIC_KEY" "$c/Info.plist"
+    /usr/libexec/PlistBuddy -c "Add :SUFeedURL string $SPARKLE_FEED_URL" "$c/Info.plist"
+fi
 
 # The icon, and Tux by himself for the menu bar.
 iconset=$(mktemp -d)/AppIcon.iconset
@@ -253,6 +266,11 @@ sign=(-s "${SIGN_IDENTITY:--}" -f)
 for f in "$c"/Frameworks/*.dylib "$c/Helpers/gvproxy" "$c/Helpers/underlay" "$c/Helpers/underlay-usb"; do
     codesign "${sign[@]}" "$f"
 done
+codesign "${sign[@]}" --options runtime "$c/Frameworks/Sparkle.framework/Versions/Current/Autoupdate"
+while IFS= read -r -d '' item; do
+    codesign "${sign[@]}" --options runtime "$item"
+done < <(find "$c/Frameworks/Sparkle.framework" \( -name '*.xpc' -o -name '*.app' \) -print0)
+codesign "${sign[@]}" --options runtime "$c/Frameworks/Sparkle.framework"
 codesign "${sign[@]}" --entitlements "$root/dist/underlayd.entitlements" "$c/Helpers/underlayd"
 codesign "${sign[@]}" --entitlements "$root/dist/underlay-netd.entitlements" "$c/Helpers/underlay-netd"
 codesign "${sign[@]}" "$app"

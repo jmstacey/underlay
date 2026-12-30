@@ -38,6 +38,7 @@ def verify(app, host_only, release, dev=False):
     load = subprocess.check_output(["otool", "-L", helpers / "underlayd"], text=True).splitlines()[1:]
     krun_load = [line.strip().split(" (")[0] for line in load if "libkrun" in line]
     require(krun_load == ["@rpath/libkrun.2.dylib"], "underlayd must load only bundled libkrun ABI 2")
+    subprocess.run([*check, "--deep", libraries / "Sparkle.framework"], check=True)
     for library in libraries.glob("*.dylib"):
         subprocess.run([*check, library], check=True)
 
@@ -47,6 +48,10 @@ def verify(app, host_only, release, dev=False):
     if dev:
         require(info["CFBundleName"] == "underlay-dev", "wrong development app name")
     require(info["CFBundleIdentifier"] == identifier, "wrong application identifier")
+    require(bool(info.get("SUPublicEDKey")) == bool(info.get("SUFeedURL")), "incomplete Sparkle configuration")
+    if release:
+        require(info.get("SUPublicEDKey") and info.get("SUFeedURL", "").startswith("https://"),
+                "release requires Sparkle signing key and HTTPS feed")
     for key in ["NSMicrophoneUsageDescription", "NSCameraUsageDescription", "NSAppleEventsUsageDescription"]:
         require(info.get(key, "").strip(), f"missing {key}")
     entitlements = subprocess.check_output(

@@ -92,6 +92,7 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
             }
             _ = add("Settings", #selector(menuSettings), launched ? "," : "", "gearshape", menu)
             _ = add("Show Logs", #selector(menuLogs), "", "doc.text", menu)
+            updates?.addItem(to: menu)
         }
         if canChangePresentation {
             let mode = GuestAction.presentation(windowed: options.windowed)
@@ -276,6 +277,7 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
         let main = NSMenu()
         let app = NSMenu()
         app.addItem(withTitle: "About Underlay", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        updates?.addItem(to: app)
         if guest {
             app.addItem(.separator())
             app.addItem(withTitle: "Settings", action: #selector(menuSettings), keyEquivalent: ",").target = self
@@ -313,6 +315,8 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
             let l = LibraryWindow()
             l.model.state = { [weak self] in self?.guestState ?? (nil, .off) }
             let preferences = l.model.preferences
+            preferences.updates = updates
+            l.model.onWriteFinished = { [weak self] in self?.updates?.installIfReady() }
             preferences.onPrefs = { [weak self] in self?.prefs.resend() }
             preferences.onHUD = { [weak self] in self.map { app in app.windows.keys.forEach { app.showHUD($0) } } }
             preferences.diagnostics = { [weak self] in self?.diagnostics() }
@@ -382,6 +386,7 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
         guard !options.background else { return }
         NSApp.activate(ignoringOtherApps: true)
         library.show()
+        updates?.libraryShown()
     }
 
     private static let previewWriter = DispatchQueue(label: "Underlay.preview", qos: .utility)

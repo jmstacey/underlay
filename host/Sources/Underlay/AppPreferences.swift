@@ -7,6 +7,7 @@ final class AppPreferences: ObservableObject {
     var onPrefs: () -> Void = {}
     var onHUD: () -> Void = {}
     var diagnostics: () -> Diagnostics? = { nil }
+    var updates: AppUpdates?
     var onLogs: () -> Void = {}
     var onDisplays: () -> Void = {}
 
@@ -208,6 +209,7 @@ struct GeneralTab: View {
                     TerminalCommandRow(model: model)
                 }
             }
+            if let updates = model.updates { UpdatesSection(updates: updates) }
             SettingsGroup("Diagnostics") {
                 Toggle("Show frame statistics", isOn: $model.hud)
                 LabeledContent("Diagnostic report") {

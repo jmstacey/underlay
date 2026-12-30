@@ -41,6 +41,11 @@ To send shortcuts such as **⌘Tab** to Linux, allow **Accessibility** in
 **Underlay → Settings → Permissions**. You can set up Linux without it.
 [Microphone](docs/peripherals.md#sound) and [camera access](docs/camera.md) are optional too.
 
+Choose **Underlay → Check for Updates** to look for a new version.
+To check automatically, turn on **Automatically check for updates** in
+**Settings → General**. If Linux is running, save your work and power
+it off when you’re ready to install the update.
+
 ## Usage
 
 Hold **⌃⌥⌘** in Linux to see the main shortcuts. To practice switching

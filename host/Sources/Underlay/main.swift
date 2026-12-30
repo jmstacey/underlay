@@ -108,6 +108,10 @@ struct Options {
 
 final class App: NSObject, NSApplicationDelegate {
     private(set) var options: Options
+    var updates: AppUpdates?
+    var busyForUpdate: Bool {
+        preparingBoot || vm != nil || library?.model.setup?.writer != nil
+    }
     private var changingPresentation = false
     private var pendingScreenChange = false
     var windows: [Int: ScreenWindow] = [:]
@@ -214,6 +218,7 @@ final class App: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ note: Notification) {
         remote = Remote(app: self)
         if let dir = options.snapshots { return Snapshots.run(to: URL(fileURLWithPath: dir)) }
+        updates = AppUpdates(app: self)
         // A development run with a guest named on the command line goes
         // straight to it; the bundle opens on the library.
         guard options.bundled || options.onboarding else { return startLinux() }
@@ -1408,6 +1413,10 @@ final class App: NSObject, NSApplicationDelegate {
         if network?.isRunning == true { network?.terminate() }
         if !quitting, !openAgain, options.bundled, library?.isVisible == true { openAgain = true }
         vm = nil
+        if updates?.installIfReady() == true {
+            openAgain = false
+            return
+        }
         NSApp.terminate(nil)
     }
 

@@ -255,6 +255,7 @@ final class LibraryModel: ObservableObject {
     let offered = Distro.offered
     /// Pictures of the window are being taken: nothing is read from disk.
     var staged = false
+    var onWriteFinished: () -> Void = {}
     private var afterCancellation: (() -> Void)?
     private var account: FirstAccount?
     private var diskCreation: DiskCreation?
@@ -539,6 +540,7 @@ final class LibraryModel: ObservableObject {
                 }
                 DispatchQueue.main.async { [self] in
                     guard setup?.finishWrite(write) == true else { return }
+                    defer { onWriteFinished() }
                     guard setup?.phase == .disk else { return discardCancelled() }
                     reload()
                     makeSettings()
@@ -560,6 +562,7 @@ final class LibraryModel: ObservableObject {
             } catch {
                 DispatchQueue.main.async { [self] in
                     guard setup?.finishWrite(write) == true else { return }
+                    defer { onWriteFinished() }
                     guard setup?.phase == .disk else { return discardCancelled() }
                     setup?.phase = .failed(error.localizedDescription)
                 }
