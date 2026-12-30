@@ -23,8 +23,11 @@ in a window.
 ## Local branch work
 
 Refreshed on 2026-12-30 against upstream `main` `e6f57de` (v0.5.0 plus
-docs/CI). Each active topic branch is rebased on that base; `personal`
-integrates all five.
+docs/CI). Published topic branches keep their history and merge `main`;
+`personal` integrates all five. Unpublished branches may be rebased before
+their first push. Once published or under review, branches stay stable:
+refresh by merging `main` and pushing fast-forward, with rebases or
+force-pushes only when explicitly requested.
 
 | Feature | Branch | What changed |
 |---|---|---|

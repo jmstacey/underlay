@@ -4,15 +4,23 @@ Upstream reviewed: `seg6/underlay` `main` at `e6f57de` (v0.5.0 plus docs/CI) on 
 
 ## Active branches (upstream 0.5.0)
 
-Each active topic branch is linear, rebased directly onto upstream `main` `e6f57de`; `personal` integrates all five.
+Published topic branches retain their pre-0.5.0 history and merge upstream `main`, so each branch's PR diff against `main` is still only its feature delta. `personal` integrates all five.
 
-| Branch | Rebased tip | Notes |
+| Branch | Published tip | Notes |
 | --- | --- | --- |
-| `fix/default-disk-12gib` | `822552a` | Host-only. Cleanly retains the 12 GiB default, floor and 4 GiB steps. |
-| `feat/cursor-debug` | `ea0e6d8` | Host-only. Cleanly retains the opt-in dual-cursor overlay. |
-| `feat/previews-toggle` | `f83adc2` | Host-only. Replayed on upstream 0.5; architecture doc conflict adapted to upstream's rewritten text. |
-| `feat/usb-drive-handoff` | `c22ac46` | Replayed on upstream 0.5; kept upstream's safety checks and rewritten docs while restoring administrator-approved direct attachment and the app-menu USB entry. |
-| `feat/behave-like-mac-0.4.1` | `aab48ed` | Replayed the three input/guest-agent commits and adapted docs to upstream's rewritten README/architecture. Guest agent carries `underlay-agent` `0.1.0-30` (upstream is `0.1.0-29`). |
+| `fix/default-disk-12gib` | `31ab87e` | Host-only. Merge refresh preserves the 12 GiB default, floor and 4 GiB steps. |
+| `feat/cursor-debug` | `a44639e` | Host-only. Merge refresh preserves the opt-in dual-cursor overlay. |
+| `feat/previews-toggle` | `091c212` | Host-only. Conflict resolution adapted the architecture doc to upstream's rewritten text. |
+| `feat/usb-drive-handoff` | `6d2558b` | Kept upstream's safety checks and rewritten docs while restoring administrator-approved direct attachment and the app-menu USB entry. |
+| `feat/behave-like-mac-0.4.1` | `6ea40f7` | Preserved the input/guest-agent changes and adapted docs to upstream's rewritten README/architecture. Guest agent carries `underlay-agent` `0.1.0-30` (upstream is `0.1.0-29`). |
+
+## Branch update policy (2026-12-30)
+
+- `main` remains a fast-forward mirror of upstream.
+- Unpublished or unreviewed topic branches may be rebased locally before their first push.
+- Once a topic branch is published or under review, keep its history stable: refresh by merging `main` into it, resolve conflicts, test, and push fast-forward. Address review with follow-up commits.
+- Rebase or force-push only when explicitly requested. If approved, use `--force-with-lease`, never plain `--force`, and preserve the old tip under `backup/*` until verified.
+- Preserve published `personal` history the same way. Pre-0.5.0 personal history was reconnected by merge; old tips remain available under local `backup/*` and `archive/*` tags.
 
 ## Retired local libkrun 2 port
 
@@ -25,6 +33,7 @@ Upstream v0.5.0 landed its own libkrun 2 port in `edc9f49` ("host: port Underlay
 - Guest agent cross-compiled for `aarch64-unknown-linux-gnu`; local guest kit staged with current agent, `underlay-guest` files, `linux-underlay` and `underlay-camera`; both initramfs images verified against the kit's modules and agent.
 - Release bundle built at `target/Underlay.app`; `dist/verify-bundle.py`, `tests/bundle.sh`, strict codesigning and `otool` rpath checks passed. No absolute development rpath remains.
 - Installed at `/Applications/Underlay.app` (version `0.5.0`, ad hoc signed). Previous app backed up to `~/Backups/Underlay/Underlay-before-0.5.0-personal-20261230-124020.app.zip`. No live VM was booted as part of these checks.
+- Published topic branch tips use merge commits whose trees match the tested feature trees; the fork was refreshed without discarding its pre-0.5.0 history.
 
 ## Historical ledger (up to upstream 0.4.3)
 
