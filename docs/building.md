@@ -276,10 +276,10 @@ failed jobs.
    DMG to a draft. Tags do not trigger another build. Review the draft
    and publish it with `gh release edit v0.5.1 --draft=false --latest`.
 
-Ordinary pushes to `main` build the affected components. Changes to
-packaging or the build workflow exercise the full pipeline with ad hoc
-signing. Run `gh workflow run build.yml` to do the same manually.
-Only release commits on `main` import the signing certificate.
+Ordinary pushes to `main` build and test the affected components.
+Only releases and manual runs create a DMG. Run `gh workflow run build.yml`
+to build and verify an ad hoc DMG without tagging a commit or creating a
+release. Only release commits on `main` use the signing certificate.
 
 The kernel cache covers its recipe, build script and Arch signing key.
 Guest packages depend on the kernel and headers, guest sources and Cargo

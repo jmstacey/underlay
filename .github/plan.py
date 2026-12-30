@@ -15,12 +15,10 @@ def plan(paths, manual, subject, version, previous):
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or subject != f"release: {version}" or version == previous:
             raise ValueError("Expected a version bump matching the release subject")
         release = version
-    package = manual or bool(release) or any(
-        p.startswith((".github/workflows/build.yml", ".github/plan.py", "dist/"))
-        and p not in ("dist/dev-build.sh", "dist/underlayd.entitlements")
-        for p in paths
+    package = manual or bool(release)
+    both = package or ".github/workflows/build.yml" in paths or any(
+        p.startswith(("Cargo.toml", "Cargo.lock", "crates/underlay-proto/")) for p in paths
     )
-    both = package or any(p.startswith(("Cargo.toml", "Cargo.lock", "crates/underlay-proto/")) for p in paths)
     linux = both or any(p.startswith(("guest/", "crates/underlay-agent/")) for p in paths)
     mac = both or any(p.startswith(("host/", ".github/actions/mac/", "vendor/", "patches/",
                                     "crates/underlayd/", "crates/underlay-cli/", "dist/")) for p in paths)
