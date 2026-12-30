@@ -81,8 +81,9 @@ keep several machines in the library and run one at a time.
   up to eight additional raw or qcow2 disks.
 - **Devices.** Linux gets sound, battery status, lid events and the Mac’s
   clock. [USB sharing](docs/peripherals.md#usb-device-handoff-experimental)
-  is experimental and requires Terminal. USB audio and video transfers
-  aren’t supported.
+  is experimental; share a device directly from the USB Devices menu
+  with macOS administrator approval, or use Terminal. USB audio and
+  video transfers aren’t supported.
 
 Update Linux packages with `pacman`, `dnf` or `apt` as usual. Underlay
 supplies the kernel, matching modules and guest tools for all four
