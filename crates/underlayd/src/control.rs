@@ -80,7 +80,11 @@ impl Control {
                     Err(e) => log::warn!("control: {e:#}; stopping the guest"),
                 }
                 let deadline = Instant::now() + STOP_GRACE;
-                request_stop(Duration::from_secs(1), move || agent.power_off(), || shutdown.shutdown());
+                request_stop(
+                    Duration::from_secs(1),
+                    move || agent.power_off(),
+                    || shutdown.shutdown(),
+                );
                 // The app may already be gone. A stuck VM must still
                 // release its disk at the end of the original grace period.
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()));

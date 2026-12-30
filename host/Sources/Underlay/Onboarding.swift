@@ -11,7 +11,7 @@ struct Welcome: View {
         VStack(spacing: 0) {
             Mark(size: 62)
             Text("Choose a distribution").accessibilityAddTraits(.isHeader).font(.system(size: 28, weight: .bold)).foregroundStyle(Theme.text).padding(.top, 12)
-            Text("Choose a Linux system to install or import an existing disk.")
+            Text("Install a new system or import an existing Linux disk.")
                 .font(.system(size: 14)).foregroundStyle(Theme.text2).padding(.top, 8)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(356), spacing: 14), count: model.offered.count == 1 ? 1 : 2), spacing: 14) {
                 ForEach(model.offered) { d in
@@ -87,7 +87,7 @@ struct NewLinux: View {
                     Text("Import a Linux disk").font(.system(size: 21, weight: .bold)).foregroundStyle(Theme.text)
                     Text((image.path as NSString).abbreviatingWithTildeInPath)
                         .font(.system(size: 13, design: .monospaced)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
-                    Note("Underlay copies the disk and keeps its accounts and desktop. The original stays unchanged.")
+                    Note("Underlay prepares a copy with your existing accounts and desktop. The original stays unchanged.")
                 } else {
                     HStack(spacing: 14) {
                         DistroMark(distro: d.distro.rawValue, size: 46)
@@ -133,7 +133,7 @@ struct NewLinux: View {
                         Field(label: "Confirm password") { SecureField("", text: $model.draft.again).focused($focus, equals: 2) }
                     }
                     Toggle("Log in automatically", isOn: $model.draft.autologin).toggleStyle(.switch).controlSize(.small)
-                        .help("Administrator requests still require your Linux password.")
+                        .help("You’ll still need to approve administrator requests.")
                     Divider()
                     HStack(spacing: 16) {
                         Image(systemName: d.encrypt ? "lock.fill" : "lock.open")
@@ -143,7 +143,7 @@ struct NewLinux: View {
                             Text("Disk encryption").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
                             Note(d.encrypt
                                  ? "Set a separate disk passphrase in the next step."
-                                 : "The Linux account password does not encrypt the disk.")
+                                 : "Your Linux password won’t encrypt the disk.")
                         }
                         Spacer(minLength: 0)
                         Picker("Disk encryption", selection: $model.draft.encrypt) {
@@ -202,7 +202,7 @@ private struct EncryptionSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Label("Encrypt the Linux disk", systemImage: "lock.shield")
                 .font(.title2.bold())
-            Text("Use at least eight characters. Store the passphrase safely. Underlay can’t recover it.")
+            Text("Use at least eight characters. Keep a safe copy. Underlay can’t recover this passphrase.")
                 .fixedSize(horizontal: false, vertical: true)
             SecureField("Disk passphrase", text: $passphrase).focused($focused)
             SecureField("Confirm disk passphrase", text: $confirmation)
@@ -252,13 +252,13 @@ extension LibraryModel.Setup {
     var message: (title: String, detail: String) {
         switch boot {
         case .booting: return ("Starting Linux", "Preparing your account.")
-        case .account: return ("Create your account in Linux", "Open Linux and follow the prompts on the console.")
-        case .installing: return ("Installing \(desktop.title)", "Downloading and configuring packages.")
+        case .account: return ("Create your account in Linux", "Open Linux and follow the console prompts.")
+        case .installing: return ("Installing \(desktop.title)", "Downloading and setting up packages.")
         case .starting: return ("Starting \(desktop == .none ? "the console" : desktop.title)", "Waiting for \(automatic ? "your session" : "the login screen").")
-        case .interrupted: return ("\(desktop.title) didn’t finish installing", "Check your connection and retry. Setup keeps your account and disk.")
+        case .interrupted: return ("\(desktop.title) didn’t finish installing", "Check your internet connection and try again. Setup will reuse your account and disk.")
         case .failed: return ("Linux couldn’t finish setup", "Underlay kept your disk. Open Linux to check the console.")
         case .unreachable: return ("Waiting for a response from Linux", "Open Linux to check the console.")
-        case .delayed: return ("Startup is taking longer than usual", "Open Linux to check for a prompt or error. Underlay will keep checking.")
+        case .delayed: return ("Startup is taking longer than usual", "Open Linux to check for a prompt or an error. Setup will keep running.")
         case .ready: return ("Ready", "")
         }
     }
@@ -310,13 +310,13 @@ struct SetupPage: View {
                 if first {
                     if setup.boot == .installing || setup.boot == .interrupted {
                         Button(model.run == .stopping ? "Stopping" : "Finish Later") {
-                            guard Ask.text("Finish setting up later?", "\(name) will power off. Start it again to resume installation on this disk.", button: "Power Off") != nil else { return }
+                            guard Ask.text("Finish setting up later?", "\(name) will power off. Start it again to continue setup on this disk.", button: "Power Off") != nil else { return }
                             if model.setup?.machine == setup.machine { model.powerOff() }
                         }.ubutton(.secondary).disabled(model.run == .stopping)
                     }
                     if setup.boot == .interrupted {
                         Button("Restart and Retry") {
-                            guard Ask.text("Restart \(name)?", "Save your work first. Setup will resume on this disk.", button: "Restart") != nil else { return }
+                            guard Ask.text("Restart \(name)?", "Save your work before restarting. Setup will continue on this disk.", button: "Restart") != nil else { return }
                             model.setup?.boot = .booting
                             model.onRestart()
                         }.ubutton(.primary)
@@ -405,7 +405,7 @@ struct SetupPage: View {
                     VStack(spacing: 0) {
                         DistroMark(distro: m?.distro, size: 76)
                         Text(said.what).font(.system(size: 21, weight: .bold)).foregroundStyle(Theme.text).padding(.top, 22)
-                        Text(setup.imported ? "Linux will start from the copy." : "Linux will start automatically.")
+                        Text(setup.imported ? "Linux will start from the copied disk." : "Linux will start automatically.")
                             .font(.system(size: 13.5)).foregroundStyle(Theme.text2).padding(.top, 6)
                         bar(setup.progress).frame(width: 440).padding(.top, 28)
                         HStack {

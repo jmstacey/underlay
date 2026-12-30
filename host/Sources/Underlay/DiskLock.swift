@@ -160,7 +160,7 @@ final class DiskLock {
         if SecItemAdd(q as CFDictionary, nil) != errSecSuccess {
             let alert = NSAlert()
             alert.messageText = "Couldn’t save the disk key"
-            alert.informativeText = "Your disk is encrypted. Use your disk passphrase at the next start."
+            alert.informativeText = "Your disk is encrypted. Enter its passphrase the next time you start Linux."
             Ask.run(alert)
         }
     }
@@ -216,7 +216,7 @@ final class DiskLock {
         let alert = NSAlert()
         alert.messageText = again ? "Wrong passphrase" : "The disk is locked"
         alert.informativeText = "Enter the disk passphrase for “\(Machines.current.name)”. " +
-            (remaining == 1 ? "Last attempt before this machine shuts down." : "\(remaining) attempts remaining.")
+            (remaining == 1 ? "One attempt left before this machine shuts down." : "\(remaining) attempts remaining.")
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         alert.accessoryView = field
         let unlock = alert.addButton(withTitle: "Unlock")

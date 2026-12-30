@@ -49,7 +49,7 @@ struct BootPlatform {
         }
         let release = try String(contentsOf: dir.appendingPathComponent("kit/release"), encoding: .utf8)
         guard release.trimmingCharacters(in: .newlines) == m.release else {
-            throw PlatformFailure("The Linux kernel and modules do not match.")
+            throw PlatformFailure("The Linux kernel and its modules don’t match.")
         }
         return BootPlatform(directory: dir, id: id, manifest: m)
     }
@@ -203,7 +203,7 @@ final class PlatformBoot {
             throw PlatformFailure("Free at least 512 MB on the Mac before updating Linux.")
         }
         guard clonefile(disk.path, candidate.path, 0) == 0 else {
-            throw PlatformFailure("Could not clone the disk for a safe update. Check free space and APFS support. The original disk is unchanged.")
+            throw PlatformFailure("Underlay couldn’t copy the disk for this update. Check the available space and make sure the disk is on APFS. The original is unchanged.")
         }
         do {
             state.pending = platform.id

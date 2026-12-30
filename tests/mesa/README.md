@@ -1,9 +1,8 @@
 # KosmicKrisp regression tests
 
-After building the Mesa series on Apple silicon, run
-`tests/mesa/run.sh`. Pass a different Meson build directory as the first
-argument when testing a private checkout. The script uses Homebrew Vulkan
-headers, the Vulkan loader and glslang.
+Run `tests/mesa/run.sh` after building the Mesa patches on Apple silicon.
+To test another checkout, pass its Meson build directory as the first
+argument. The script uses Homebrew’s Vulkan headers, loader and glslang.
 
 The test checks the private Venus import path with two padded row pitches
 for the same 740 × 930 Chromium window. Memory queries and the image

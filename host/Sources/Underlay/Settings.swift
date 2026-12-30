@@ -208,7 +208,7 @@ final class SettingsModel: ObservableObject {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
         panel.prompt = "Share"
-        panel.message = "Choose folders for Linux to see under /mnt/mac."
+        panel.message = "Choose Mac folders to share under /mnt/mac in Linux."
         let add = { [weak self] (r: NSApplication.ModalResponse) in
             guard r == .OK, let self else { return }
             self.shares = SharedFolder.adding(panel.urls, to: self.shares)
@@ -224,9 +224,9 @@ final class SettingsModel: ObservableObject {
         let path = url.standardizedFileURL.resolvingSymlinksInPath().path
         let same = { (other: URL) in other.standardizedFileURL.resolvingSymlinksInPath().path == path }
         if let owner = Machines.all.first(where: { same($0.disk) }) ?? (same(target.disk) ? target : nil) {
-            return "It is the disk of \(owner.name)."
+            return "This disk belongs to \(owner.name)."
         }
-        if disks.contains(where: { same($0.url) }) { return "It is already attached." }
+        if disks.contains(where: { same($0.url) }) { return "This disk is already attached." }
         return nil
     }
 
@@ -238,7 +238,7 @@ final class SettingsModel: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.treatsFilePackagesAsDirectories = true
         panel.prompt = "Attach"
-        panel.message = "Choose qcow2 or raw disk images. Linux can read and change them."
+        panel.message = "Choose qcow2 or raw images. Linux can write to them unless you select read-only access."
         let add = { [weak self] (r: NSApplication.ModalResponse) in
             guard r == .OK, let self else { return }
             for url in panel.urls {
@@ -267,7 +267,7 @@ final class SettingsModel: ObservableObject {
         let options = NewDiskOptions()
         let panel = NSSavePanel()
         panel.prompt = "Create"
-        panel.message = "The image takes little space on this Mac until Linux writes to it."
+        panel.message = "The image grows as Linux writes to it."
         panel.nameFieldLabel = "Disk name:"
         panel.nameFieldStringValue = "\(AttachedDisk.name(for: "data", taken: disks.map(\.name))).qcow2"
         panel.allowedContentTypes = [.init(filenameExtension: "qcow2", conformingTo: .data) ?? .data]
@@ -390,7 +390,7 @@ struct MachineTab: View {
                     Toggle(isOn: $model.nested) {
                         Text("Nested virtualization")
                         Text(SettingsModel.canNest
-                             ? "Run virtual machines with KVM in Linux. This may reduce performance."
+                             ? "Run KVM inside Linux. This can slow Linux down even when KVM is idle."
                              : "Turn this off to start Linux on this Mac.")
                     }
                 }
@@ -413,7 +413,7 @@ struct MachineTab: View {
                     }
                 }
                 if model.nativeBridgeInterface != nil || model.bridgeInterface != nil {
-                    Text("Linux is visible on the local network. Port forwarding is off.")
+                    Text("Linux has its own address on the local network. Port forwarding is off.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -446,11 +446,11 @@ private struct AttachedDisks: View {
                 Text(d.guestPath).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 Group {
                     if !d.exists {
-                        Text("Missing. Linux starts without it.")
+                        Text("Disk missing. Linux will start without it.")
                     } else if let size {
-                        Text("\(d.format.rawValue) · \(Config.gigabytes(size))")
+                        Text("\(d.format.rawValue), \(Config.gigabytes(size))")
                     } else {
-                        Text("Unreadable image. Detach it before starting Linux.")
+                        Text("Can’t read this disk. Detach it before starting Linux.")
                     }
                 }.font(.callout).foregroundStyle(.secondary)
             }
@@ -461,14 +461,14 @@ private struct AttachedDisks: View {
             }
             .labelsHidden().frame(width: 140)
             Button { model.detach(d) } label: { Image(systemName: "minus.circle") }
-                .buttonStyle(.borderless).help("Detach this disk. The image file is kept.")
+                .buttonStyle(.borderless).help("Detach this disk and keep the image file.")
                 .accessibilityLabel("Detach \(d.name)")
         }
     }
 
     var body: some View {
         SettingsGroup("Additional disks", note: model.disks.isEmpty ? nil :
-            "Mount these disks in Linux. Restoring a snapshot leaves them unchanged.") {
+            "Mount these disks in Linux. Snapshots cover only the system disk.") {
             ForEach($model.disks) { row($0) }
             HStack {
                 if model.disks.isEmpty {
@@ -505,7 +505,7 @@ private struct DiskAccess: View {
                                     }
                                 }
                             } message: {
-                                Text("The disk passphrase will be required at startup.")
+                                Text("You’ll need the disk passphrase to start this machine and any copies that use this key.")
                             }
                     }
                 }
@@ -582,7 +582,7 @@ struct SharingTab: View {
                     ? "Allowed for all machines" : "No access")
             }
             SettingsGroup("Shared folders", note: model.shares.isEmpty ? nil :
-                "Close open files in Linux before changing access.") {
+                "Close files and terminals using the folder in Linux before changing access.") {
                 ForEach($model.shares) { folderRow($0) }
                 ForEach(removedFolders) { old in
                     VStack(alignment: .leading) {
@@ -625,7 +625,7 @@ struct DisplaysTab: View {
             SettingsGroup("Layout", link: model.ownDisplays ? nil : "Edit Display Defaults", action: openDefaults) {
                 Toggle(isOn: Binding(get: { !model.ownDisplays }, set: { model.setOwnDisplays(!$0) })) {
                     Text("Use display defaults")
-                    Text(model.ownDisplays ? "Only new displays follow the defaults." : "Turn this off to customize the layout for this machine.")
+                    Text(model.ownDisplays ? "New displays still follow the defaults." : "Turn this off to customize the layout for this machine.")
                 }
             }
             DisplayAssignment(displays: model.displays, following: !model.ownDisplays,
@@ -687,7 +687,7 @@ private struct DisplayAssignment: View {
                 .buttonStyle(.plain)
                 .disabled(!choice || following)
                 .accessibilityLabel("\(d.name), \(linux ? "Linux" : "macOS")")
-                .accessibilityHint("Gives the display to the other system")
+                .accessibilityHint("Switch this display between Linux and macOS")
                 // AppKit's y grows upwards from the main screen's bottom.
                 .offset(x: ox + (f.minX - all.minX) * k + 2, y: oy + (all.maxY - f.maxY) * k + 2)
             }
@@ -704,7 +704,7 @@ private struct DisplayAssignment: View {
 
     var body: some View {
         SettingsGroup("Connected displays", note: choice
-            ? "Arrange displays in macOS System Settings."
+            ? "To arrange screens, open System Settings → Displays on your Mac."
             : "Connect another display to use Linux and macOS side by side.") {
             GeometryReader { g in arrangement(in: g.size) }
                 .frame(height: 170)
@@ -730,7 +730,7 @@ private struct DisplayAssignment: View {
                     Toggle(isOn: Binding(get: { d.hideNotch }, set: { hideNotch(d.id, $0) })) {
                         Text("Hide the notch on \(d.name)")
                         let m = Screens.mode(d.screen, hideNotch: true)
-                        Text(verbatim: "Full-screen resolution for all machines: \(m.width) × \(m.height). Takes effect the next time Linux starts.")
+                        Text(verbatim: "All machines will use \(m.width) × \(m.height) in full screen the next time they start.")
                     }
                 }
             }

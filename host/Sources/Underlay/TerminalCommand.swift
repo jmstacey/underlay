@@ -44,9 +44,9 @@ struct TerminalCommand {
         let source = "do shell script \"\(shell.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\" with administrator privileges"
         var failure: NSDictionary?
         NSAppleScript(source: source)?.executeAndReturnError(&failure)
-        guard let failure else { return status == .installed ? nil : "Couldn’t install the command." }
+        guard let failure else { return status == .installed ? nil : "Couldn’t install the Terminal command. Try again in Settings → General." }
         // Cancelled at the password: not a failure to report.
         if (failure[NSAppleScript.errorNumber] as? Int) == -128 { return nil }
-        return failure[NSAppleScript.errorMessage] as? String ?? "Couldn’t install the command."
+        return failure[NSAppleScript.errorMessage] as? String ?? "Couldn’t install the Terminal command. Try again in Settings → General."
     }
 }

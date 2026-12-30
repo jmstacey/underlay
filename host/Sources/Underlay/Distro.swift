@@ -69,10 +69,10 @@ enum Distro: String, CaseIterable, Identifiable {
     /// A desktop as this distribution has it.
     func line(for desktop: Desktop) -> String {
         switch (self, desktop) {
-        case (.fedora, .gnome): "Fedora Workstation, with GNOME."
+        case (.fedora, .gnome): "Fedora Workstation with GNOME."
         case (.fedora, .plasma): "Fedora KDE Plasma Desktop."
-        case (.ubuntu, .gnome): "Ubuntu Desktop, with Ubuntu's dock and apps."
-        case (.ubuntu, .plasma): "Kubuntu, with KDE Plasma."
+        case (.ubuntu, .gnome): "Ubuntu Desktop with the Ubuntu dock and apps."
+        case (.ubuntu, .plasma): "Kubuntu with KDE Plasma."
         case (_, .none): "Command line only. Install a desktop later with \(installer)."
         default: desktop.line
         }
