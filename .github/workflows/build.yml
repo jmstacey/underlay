@@ -128,12 +128,25 @@ jobs:
             python3 .github/actions/mac/swift-inputs.py target/host-tests
             dist/dev-build.sh test
           fi
+      - name: Test Sparkle appcast generation
+        run: bash tests/appcast.sh
       # Carry the self-contained host across runners, including Homebrew dependencies.
       - name: Stage tested host
         if: needs.plan.outputs.package == 'true'
+        env:
+          RELEASE: ${{ needs.plan.outputs.release }}
+          UPDATE_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
         run: |
+          if [ -n "$RELEASE" ]; then
+            export SPARKLE_PUBLIC_KEY="${UPDATE_KEY:?Release builds require SPARKLE_PUBLIC_KEY}"
+            export SPARKLE_FEED_URL="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml"
+          fi
           dist/bundle.sh -o target/Host.app
-          tar -cf target/host.tar -C target Host.app
+          if [ -n "$RELEASE" ]; then
+            test "$(plutil -extract CFBundleVersion raw target/Host.app/Contents/Info.plist)" = "$RELEASE"
+          fi
+          # Reuse the checksum-verified tool from the cached SwiftPM artifact.
+          tar -cf target/host.tar -C target Host.app -C "$PWD/host/.build/artifacts/sparkle/Sparkle" bin/generate_appcast
       - uses: actions/upload-artifact@v7
         if: needs.plan.outputs.package == 'true'
         with:
@@ -204,7 +217,7 @@ jobs:
           hdiutil attach -nobrowse -readonly -mountpoint "$PWD/target/mnt" target/Underlay.dmg
           trap 'cd "$GITHUB_WORKSPACE"; hdiutil detach target/mnt' EXIT
           verify=()
-          if [ -n "${SIGN_IDENTITY:-}" ]; then
+          if [ -n "${{ needs.plan.outputs.release }}" ]; then
             verify+=(--release)
           fi
           python3 dist/verify-bundle.py target/mnt/Underlay.app "${verify[@]}"
@@ -224,10 +237,19 @@ jobs:
             echo "note: the build tree's driver path is in a binary; the app passes its own"
           fi
           exit $fail
+      - name: Generate signed Sparkle appcast
+        if: needs.plan.outputs.release != ''
+        env:
+          _APP_VERSION: ${{ needs.plan.outputs.release }}
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: bash dist/appcast.sh target/bin/generate_appcast
       - uses: actions/upload-artifact@v7
         with:
           name: Underlay
-          path: target/Underlay.dmg
+          path: |
+            target/Underlay.dmg
+            target/appcast.xml
           retention-days: 30
 
   draft:

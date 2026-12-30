@@ -13,6 +13,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+: "${GITHUB_REPOSITORY:?Set GITHUB_REPOSITORY to owner/repository}"
 notes= kind=--latest
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -31,6 +32,10 @@ if [ -z "${GITHUB_ACTIONS:-}" ]; then
 fi
 head=$(git rev-parse --short HEAD)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+if [ -z "${GITHUB_ACTIONS:-}" ]; then
+    _APP_VERSION="$version" bash dist/appcast.sh
+fi
+[ -f target/appcast.xml ] || { echo "no target/appcast.xml: run dist/appcast.sh" >&2; exit 1; }
 tag=v$version
 if [[ -z "$notes" && -f "docs/releases/$version.md" ]]; then
     notes="docs/releases/$version.md"
@@ -55,6 +60,6 @@ NOTES
 # release at a commit, GitHub refuses a workflow's token whenever that
 # commit's workflows are not the default branch's.
 if [ -n "${GITHUB_ACTIONS:-}" ]; then at=(--verify-tag); else at=(--target "$(git rev-parse HEAD)"); fi
-gh release create "$tag" "$dmg" "${at[@]}" --title "Underlay $version" \
+gh release create "$tag" "$dmg" target/appcast.xml --repo "$GITHUB_REPOSITORY" "${at[@]}" --title "Underlay $version" \
     --notes-file "$body" $kind
 rm -f "$body"

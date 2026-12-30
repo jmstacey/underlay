@@ -271,10 +271,12 @@ failed jobs.
    stages a self-contained host with its libraries.
 2. Packaging downloads both artifacts from this run. It verifies the
    host and guest, adds the guest and shaders, signs the app, creates
-   `Underlay.dmg` and verifies the mounted image on macOS 26.
+   `Underlay.dmg`, verifies it on macOS 26 and signs a Sparkle appcast.
 3. Only after verification does CI tag the tested commit and attach the
-   DMG to a draft. Tags do not trigger another build. Review the draft
+   DMG and appcast to a draft. Tags do not trigger another build. Review the draft
    and publish it with `gh release edit v0.5.1 --draft=false --latest`.
+   Sparkle reads `appcast.xml` from the latest public release. The feed
+   links to that version’s DMG so a later release can’t change its contents.
 
 Ordinary pushes to `main` build and test the affected components.
 Only releases and manual runs create a DMG. Run `gh workflow run build.yml`
@@ -292,9 +294,37 @@ require an exact cache match. On a hit, Homebrew still installs the three
 runtime dependencies (`vulkan-loader`, `spirv-tools` and `zstd`). A miss
 also installs the native build tools.
 
-The release needs `SIGN_P12` (a base64-encoded PKCS #12 file) and
-`SIGN_P12_PASSWORD`. The same certificate keeps macOS permissions
-across updates. Its public half is `dist/release-signing.pem`.
+### Release signing
+
+Releases require two keys. The macOS certificate signs the app and
+preserves permissions across updates. Set the Actions secrets `SIGN_P12`
+(base64-encoded PKCS #12) and `SIGN_P12_PASSWORD`. The certificate must
+match `dist/release-signing.pem`.
+
+Sparkle uses a separate EdDSA key to sign the DMG. For a new repository,
+use the tools from the Swift build to create the key **once**. Keep the
+private key in Keychain and back it up securely. Existing installations
+trust the public key embedded in the app.
+
+```sh
+tools=host/.build/artifacts/sparkle/Sparkle/bin
+"$tools/generate_keys" --account underlay
+"$tools/generate_keys" --account underlay -p | gh variable set SPARKLE_PUBLIC_KEY
+"$tools/generate_keys" --account underlay -x /secure/path/underlay-sparkle-key
+gh secret set SPARKLE_PRIVATE_KEY < /secure/path/underlay-sparkle-key
+```
+
+Remove the exported copy after uploading it. CI reuses the appcast
+generator from the checksum-verified SwiftPM package.
+
+Local builds use the workspace version. To test an update, use a separate
+repository and signing keys. Set `SPARKLE_PUBLIC_KEY` and `SPARKLE_FEED_URL`
+to the test key and `https://github.com/OWNER/REPO/releases/latest/download/appcast.xml`.
+Run `_APP_VERSION=0.0.0 make BUILD_MODE=release` with the same signing
+identity as the test release. Use a disposable machine library. The
+`underlay-dev` app and builds without a feed skip update checks.
+
+### Verifying a release
 
 ```sh
 python3 dist/verify-bundle.py --release /Applications/Underlay.app
@@ -310,8 +340,10 @@ in a disposable copy.
 to `dist/bundle.sh -s`.
 
 `dist/release.sh [-n NOTES.md] [-d]` publishes a locally built
-`target/Underlay.dmg` the same way. It requires a clean working tree
-whose `HEAD` matches `origin/main`.
+`target/Underlay.dmg` and generates `target/appcast.xml` the same way.
+Set `GITHUB_REPOSITORY`, `SPARKLE_PUBLIC_KEY` and `SPARKLE_PRIVATE_KEY`
+before running it. It requires a clean working tree whose `HEAD` matches
+`origin/main`.
 
 The [Pages workflow](../.github/workflows/pages.yml) deploys the website
 when a push to `main` changes `site/` or the workflow itself.
