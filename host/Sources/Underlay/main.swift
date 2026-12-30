@@ -132,7 +132,9 @@ final class App: NSObject, NSApplicationDelegate {
             TrackpadInput(size: size) { [weak self] in self?.sendInput(Proto.touchpad, $0) }
         }
         let mouse = MouseInput { [weak self] in self?.sendInput(Proto.mouse, $0) }
-        let capture = PointerCapture(trackpad: trackpad, mouse: mouse)
+        let mouseMac = MouseInput { [weak self] in self?.sendInput(Proto.mouseMac, $0) }
+        let capture = PointerCapture(trackpad: trackpad, mouse: mouse, mouseMac: mouseMac)
+        capture.macStyle = Config.macStylePointers
         capture.motionScale = { [weak self] in self?.pointerMotionScale() ?? CGSize(width: 1, height: 1) }
         return capture
     }()
@@ -1016,13 +1018,18 @@ final class App: NSObject, NSApplicationDelegate {
               let screen = inputWindow?.screen else { return }
         let sampledAt = ProcessInfo.processInfo.systemUptime
         let pointer = NSEvent.mouseLocation
-        let park = globalPoint(Screens.cursorParkingPoint(in: screen.frame))
-        capture.begin(park: park == globalPoint(pointer) ? nil : park, sampledAt: sampledAt)
+        let target = coveringWindow(at: pointer)
+        let picture = target.map { window in
+            let view = window.view
+            return window.convertToScreen(view.convert(view.tiles.rect(in: view.bounds), to: nil))
+        }
+        let park = PointerCapture.parkingPoint(at: pointer, in: picture, macStyle: capture.macStyle,
+                                               fallback: Screens.cursorParkingPoint(in: screen.frame))
+        capture.begin(park: park.map(globalPoint), sampledAt: sampledAt)
         guard capture.on else { return }
         NSApp.presentationOptions = App.guestPresentation(captured: true)
         placeGuestPointer(at: pointer)
         recordDesktop(.capture)
-        let target = coveringWindow(at: pointer)
         for window in windows.values {
             let view = window.view
             let local = view.convert(window.convertPoint(fromScreen: pointer), from: nil)

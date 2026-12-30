@@ -69,7 +69,9 @@ keep several machines in the library and run one at a time.
   displays. Vulkan uses Venus and KosmicKrisp. OpenGL runs through
   Zink. Video decoding uses the CPU.
 - **Input.** Linux handles trackpad gestures, scrolling and mouse
-  acceleration. You can also use media keys and up to four
+  acceleration. In full screen, **Behave like the Mac** can use macOS
+  pointer acceleration and scroll direction instead. You can also use
+  media keys and up to four
   [game controllers](docs/peripherals.md#gamepads).
 - **Mac integration.** Copy text and images between systems, launch Mac
   apps from Linux and see Linux notifications on your Mac. Use Touch ID
@@ -97,6 +99,12 @@ for options that apply across machines.
 
 [Using Underlay](docs/using.md) covers the controls, shared folders,
 Terminal commands, networking and disk recovery.
+
+### Behave like the Mac
+
+In **Settings → General → Mouse and trackpad**, enable **Behave like the Mac** to use macOS pointer acceleration and momentum scrolling in full screen. Mouse and trackpad scroll direction can be set separately. KDE Plasma is the live-tested target.
+
+Build the app, `underlayd`, and the [guest kit](docs/building.md#guest-packages) from this same checkout. The guest agent configures the extra virtual mouse, so replacing only the Mac app is not enough.
 
 ## Building from source
 

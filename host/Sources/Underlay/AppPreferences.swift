@@ -23,6 +23,9 @@ final class AppPreferences: ObservableObject {
     @Published var followTimeZone: Bool { didSet { d.set(followTimeZone, forKey: "followTimeZone"); onPrefs() } }
     @Published var edgeBar: Bool { didSet { d.set(edgeBar, forKey: "edgeBar") } }
     @Published var hud: Bool { didSet { d.set(hud, forKey: "hud"); onHUD() } }
+    @Published var macStylePointers = Config.macStylePointers { didSet { Config.macStylePointers = macStylePointers; onPrefs() } }
+    @Published var naturalTrackpad = Config.naturalTrackpad { didSet { Config.naturalTrackpad = naturalTrackpad; onPrefs() } }
+    @Published var naturalMouse = Config.naturalMouse { didSet { Config.naturalMouse = naturalMouse; onPrefs() } }
     @Published var startAtLogin: Bool { didSet { if startAtLogin != Config.startAtLogin { Config.startAtLogin = startAtLogin } } }
     @Published var previews = Config.previews {
         didSet {
@@ -214,6 +217,14 @@ struct GeneralTab: View {
                     Text("Show screen previews in the library")
                     Text("Turning this off removes saved previews for all machines.")
                 }
+            }
+            SettingsGroup("Mouse and trackpad") {
+                Toggle(isOn: $model.macStylePointers) {
+                    Text("Behave like the Mac")
+                    Text("Use macOS acceleration and momentum scrolling in full screen.")
+                }
+                Toggle("Natural scrolling on the trackpad", isOn: $model.naturalTrackpad)
+                Toggle("Natural scrolling with a mouse", isOn: $model.naturalMouse)
             }
             if Bundled.isBundle {
                 SettingsGroup("Terminal") {

@@ -91,16 +91,14 @@ enum Evdev {
 struct WheelSteps {
     private var remainder = (x: 0.0, y: 0.0)
 
-    mutating func events(_ e: NSEvent) -> [Proto.Event] {
-        let direction = e.isDirectionInvertedFromDevice ? -1.0 : 1.0
+    mutating func events(_ e: NSEvent, natural: Bool = false, pointsPerNotch: Double = 36) -> [Proto.Event] {
+        let direction = e.isDirectionInvertedFromDevice != natural ? -1.0 : 1.0
         return events(x: e.scrollingDeltaX * direction, y: e.scrollingDeltaY * direction,
-                      precise: e.hasPreciseScrollingDeltas)
+                      precise: e.hasPreciseScrollingDeltas, pointsPerNotch: pointsPerNotch)
     }
 
-    mutating func events(x: Double, y: Double, precise: Bool) -> [Proto.Event] {
-        // A desktop wheel notch typically scrolls several lines. AppKit
-        // already includes the distance of each momentum frame in points.
-        let perPoint = precise ? 120.0 / 36.0 : 120.0
+    mutating func events(x: Double, y: Double, precise: Bool, pointsPerNotch: Double = 36) -> [Proto.Event] {
+        let perPoint = precise ? 120.0 / pointsPerNotch : 120.0
         remainder.x += x * perPoint
         remainder.y += y * perPoint
         let hx = remainder.x.rounded(.towardZero), hy = remainder.y.rounded(.towardZero)
