@@ -351,9 +351,8 @@ vmnet interface or changing the Mac's network.
 With cached bases and a matching kernel and kit, use `tests/platform.py`
 with `--check-kit --bridge` to test virtual displays and an isolated
 network. Use `tests/live_shares.py BASE IMAGE KIT` for busy folders,
-permission changes and restarts. See [first-run verification](first-run.md#verification)
-for physical checks. Verify a published build with the release certificate
-as described above.
+permission changes and restarts. See [Releases](#releases) for how to
+verify a published build against the release certificate.
 
 To check an upgrade, boot a disposable clone twice. The test verifies
 the kit version and running agent on each boot, checks that a file
@@ -367,6 +366,25 @@ python3 tests/platform.py --distro debian --kit NEW_KIT --kernel NEW_IMAGE \
 
 `--suspend` holds the upgraded guest suspended past two minutes, resumes
 it, then exercises suspend from Linux itself.
+
+### Manual checks
+
+Use a disposable machine. The app’s `--ui-snapshots DIR` mode renders
+sample library screens without booting Linux. Set
+`UNDERLAY_PREVIEW_APPEARANCE=light` for light mode or
+`UNDERLAY_PREVIEW_SCREENS="small small-new small-retry"` for the smallest
+window. These images only check layout.
+
+| Area | What to check on a Mac |
+|---|---|
+| [Setup](first-run.md) | Try fresh and cached images for each distribution, automatic and manual login, and an imported disk. Interrupt a package transaction and reopen the app. Retry with the same account. Open an app and check DNS and audio. |
+| Permissions | Deny and restore each permission during setup. Check that the form keeps its values and the camera stays off until you share it. |
+| Switching | Omit a modifier, then press ⌃⌥⌘H and release the keys. Check that practice ends and the distribution picker returns on relaunch. Replaying practice must leave a running machine alone. |
+| Library | Use the keyboard and VoiceOver to select and reorder machines. Check long names in a small window. While one machine runs, edit another and check which machine a restart prompt names. |
+| Encryption | Cancel Touch ID and unlock with the passphrase. Forget the saved key, restart and try the passphrase again. Repeat on a duplicate and a separate Mac. |
+| Displays | Connect a 4K 60 Hz display alongside a 120 Hz panel. Mirror, disconnect, reconnect and switch full screen. Check pointer handoff, lid close and reopen, frame rates and idle CPU use. |
+| Devices | Check Bluetooth routing and [USB handoff](peripherals.md#usb-device-handoff-experimental) with two identical adapters. |
+| Networking | On an isolated LAN, select **Bridged via** in **Resources** and restart Linux. Check DHCP, DNS, access to the Mac and router, and localhost isolation. Restart again and verify the Mac retains its address. Repeat with shared networking and any configured socket_vmnet bridge. |
 
 ## Development options
 

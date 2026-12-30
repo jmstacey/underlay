@@ -1,523 +1,193 @@
 # Design decisions
 
-Underlay uses the same kernel and guest tools across distributions.
-The main design question is where each integration belongs. A virtual
-device can serve every desktop, while a workaround for a particular
-compositor needs testing each time that compositor changes.
+Underlay runs a Linux desktop in a VM. Linux owns the session, applications
+and input settings. macOS owns the physical displays, devices and permissions.
+The boundary matters most when you switch systems, plug in a display or
+close the lid.
 
-Measurements were taken on a 14-inch MacBook Pro with an M4 Pro, using
-the harness described in [benchmarking.md](benchmarking.md).
+- [Boot and updates](#boot-and-updates)
+- [Desktop integration](#desktop-integration)
+- [Graphics](#graphics)
+- [Displays and input](#displays-and-input)
+- [Clipboard, sleep and idle time](#clipboard-sleep-and-idle-time)
 
-## Contents
+See [Architecture](architecture.md) for the processes, protocols and file
+locations, and [Patches](patches.md) for changes to upstream projects.
 
-**Platform**
+## Boot and updates
 
-1. [One direct boot path](#one-direct-boot-path)
-2. [Distribution images and guest kit](#distribution-images-and-guest-kit)
-3. [Linux interfaces for desktop integration](#linux-interfaces-for-desktop-integration)
-4. [The VMM is built on libkrun 2](#the-vmm-is-built-on-libkrun-2)
-5. [A guest agent handles what no device covers](#a-guest-agent-handles-what-no-device-covers)
-6. [The desktop is installed at first run](#the-desktop-is-installed-at-first-run)
-7. [What Underlay changes in a desktop](#what-underlay-changes-in-a-desktop)
+Underlay boots its own arm64 kernel directly. That gives every distribution
+the same virtual hardware support, including display pacing, cursor handling
+and battery reporting. It also lets the app start Linux at EL2 for nested
+virtualization on supported Macs. The earlier firmware path could stall
+before Linux started at EL2.
 
-**Graphics**
+The cost is that Underlay has to ship the kernel, matching modules and
+guest tools together. Installing a distribution kernel inside Linux won’t
+change which kernel the VM boots. The distribution’s package manager
+still updates the desktop, libraries and applications.
 
-8. [Vulkan through Venus and KosmicKrisp](#vulkan-through-venus-and-kosmickrisp)
-9. [Frames reach the app as IOSurfaces](#frames-reach-the-app-as-iosurfaces)
-10. [Frame pacing is driven by the Mac's display](#frame-pacing-is-driven-by-the-macs-display)
-11. [Built-in and external displays are both supported](#built-in-and-external-displays-are-both-supported)
+A kernel or tool update can leave the machine unable to start. Underlay
+tries the new combination on a copy of the system disk and waits for
+[health checks](architecture.md#guest-package-updates) before using it.
+Rolling back the kernel and tools keeps your current files. Restoring a
+disk snapshot also restores the files on that disk.
 
-**Input**
+## Desktop integration
 
-12. [The trackpad is passed through raw](#the-trackpad-is-passed-through-raw)
-13. [The host draws the guest's cursor](#the-host-draws-the-guests-cursor)
-14. [Media keys go to the guest](#media-keys-go-to-the-guest)
+### Why install the desktop on first boot?
 
-**Integration**
+One base image per distribution can serve a console and several desktops.
+The user downloads packages for the desktop they choose, from that
+distribution’s repositories. This keeps the base image small but makes
+first boot depend on the network and package mirrors.
 
-15. [The clipboard is synchronised on switching](#the-clipboard-is-synchronised-on-switching)
-16. [Suspend goes through logind](#suspend-goes-through-logind)
-17. [Idle timing belongs to the Mac](#idle-timing-belongs-to-the-mac)
+Account creation finishes before desktop installation. If a package
+transaction fails, [setup can retry](first-run.md) without asking for the
+password again. Imported disks skip these steps and keep their accounts
+and desktop configuration.
 
-**Project**
+### Which parts need desktop-specific code?
 
-18. [One Cargo workspace for host and guest](#one-cargo-workspace-for-host-and-guest)
-19. [The harness uses public tools only](#the-harness-uses-public-tools-only)
+A battery exposed through the Linux power supply subsystem works with
+UPower and any desktop that reads it. Implementing a battery widget in
+each desktop would make the same feature depend on several shell APIs.
 
----
-
-## One direct boot path
-
-The app supplies the patched arm64 kernel and its matching modules for
-every distribution. Underlay builds libkrun without firmware. This avoids
-a second boot path and a stall seen when the old Arch firmware started at
-EL2. On the same Mac, the same Arch kernel booted directly and created a
-KVM VM with a 36-bit IPA. Nesting remains optional.
-
-Kernel updates for all four distributions arrive with Underlay. The
-package manager still updates the rest of Linux.
-
-## Distribution images and guest kit
-
-Arch starts from the signed Arch Linux ARM archive. Fedora, Ubuntu and Debian
-use their cloud images. Every builder reports the kernel arguments for
-its disk and installs the kit. The kit supplies modules and guest services
-early in boot, including during an app update. Distributions keep their
-own package managers, repositories and desktop choices. This avoids a
-separate boot loader, kernel packaging and update stack per distribution.
-
-## Linux interfaces for desktop integration
-
-**Context.** A desktop shell is installed on top of the guest. Adding
-shell-specific integration would tie the platform to one shell.
-
-**Decision.** Use standard devices and services where possible. For
-information such as the Mac’s camera cutout, publish a D-Bus property
-that any desktop can read.
-
-| Capability | Interface |
+| Mac feature | Linux interface |
 |---|---|
-| Battery and mains power | `power_supply`, read by UPower |
+| Battery and mains power | `power_supply` and UPower |
 | Lid | `SW_LID` |
-| Touch ID | PAM, ahead of the password in `sudo`, `polkit-1` and the screen lockers' services |
+| Touch ID | PAM, with the Linux password as a fallback |
 | Notifications | `org.freedesktop.Notifications` |
-| The Mac's media player | MPRIS |
-| Mac applications | Desktop entries |
-| The notch's rectangle | A D-Bus property on `org.underlay.Host`, because Linux has no standard device for it |
-
-**Consequences.** A desktop can use these interfaces without an Underlay
-plugin. Running benchmarks on Hyprland without a desktop shell keeps the
-shell’s resource use out of the measurements.
-
-**Reconsider if** a shell needs something from the host that neither a
-standard device nor a generic D-Bus property can carry.
-
-## The VMM is built on libkrun 2
-
-**Context.** libkrun 2 provides a VM builder, input and display callbacks,
-and support for EDID and DisplayID. The stock macOS backend still lacks
-Core Audio, shared graphics buffers for scanout and the ability to hold
-a guest page flip until the Mac shows the frame.
-
-**Decision.** Pin libkrun 2.0.0. The Mac display adapter uses
-`DisplayContext` and `DisplayInfoWriter` to connect libkrun to Underlay’s
-Metal renderer. It imports shared graphics memory directly and blits
-into IOSurfaces without copying the pixels on the CPU.
-
-The [patch inventory](patches.md#libkrun) also covers display changes,
-cursor updates, device wakeups, network recovery, guest RAM accounting,
-file caching and live folder sharing.
-
-**Reconsider when** upstream supports each behavior. Remove the
-corresponding patch once its tests pass against upstream.
-
-## A guest agent handles what no device covers
-
-**Context.** Two early problems explain why Underlay needs a guest service.
-
-- *Shutdown.* The power key is the only signal available, and desktops
-  intercept it to show a dialog or to suspend.
-- *The clock.* The guest's counter stops while the Mac sleeps, so the
-  guest wakes with a clock that is behind until NTP corrects it.
-
-**Decision.** `underlay-agent`, a small daemon in the guest, connects to
-the host over vsock. It powers the guest off regardless of inhibitors and
-sets the clock when it connects and after each wake. It is also where the
-rest of the host and guest integration lives.
-
-**Alternatives.**
-
-- *The QEMU guest agent* needs a virtio-serial port, which libkrun does
-  not provide, and a far larger protocol.
-- *No agent*, relying on NTP and the power key, leaves both problems in
-  place.
-
-**Consequences.** A guest without the agent still works. The power key is
-pressed for shutdown, and integration features are unavailable.
-
-**Reconsider if** a function of the agent gains a standard device.
-
-## The desktop is installed at first run
-
-**Context.** An image that boots to a console can serve several
-desktops. A graphical session also needs services for sound and networking.
-
-**Decision.** The image contains no desktop. The first run asks which
-desktop to install (GNOME, KDE Plasma or none, and Hyprland on Arch),
-and the guest installs it from its distribution's repositories on its
-first boot, together with a sound server, NetworkManager, fonts and a
-browser.
-
-**Alternatives.** Including one desktop in the image would make the
-choice for everyone and would age with the image. Bundling every desktop
-would make everyone download packages they may never use.
-
-**Consequences.**
-
-- What is installed is current. The cost is a download of one to two
-  gigabytes and a few minutes, once.
-- Each desktop receives a starting configuration only where its defaults
-  do not suit the machine. Hyprland receives a complete one, because it
-  ships without a bar, a launcher or usable key bindings. Plasma and
-  GNOME receive trackpad settings. The files are written once, never over
-  an existing file, and are not touched by updates.
-- GNOME uses GDM. Arch Plasma uses Plasma Login Manager for manual login.
-  Other Plasma configurations and Hyprland start from the login shell on
-  the first console.
-- `setup-desktop` is a convenience. Removing it changes nothing else in
-  the platform.
-
-## What Underlay changes in a desktop
-
-**Context.** A user can move a display from Linux to macOS, spend an
-hour in a Mac app, then return to Linux. The desktop sees a monitor
-disconnect and a long period without input. It may leave the panel on a
-missing screen or lock the session.
-
-**Decision.** Handle each problem as close to its source as possible.
-
-1. Describe the hardware accurately. Put physical dimensions in EDID,
-   expose the battery as a Linux power supply and pace page flips from
-   the Mac display.
-2. Use shared desktop services. The agent inhibits idle handling while
-   macOS has the input and asks logind to suspend Linux.
-3. Use a desktop-specific fix only where a shared interface falls short.
-   For instance, if no connected screen has a Plasma panel, move a panel
-   back onto one.
-4. Respect user preferences. The time zone can follow the Mac. Linux
-   controls mouse acceleration and scrolling. Write initial desktop
-   preferences only on a fresh install. Keep an imported desktop’s
-   configuration and report problems such as an old Mesa driver in the app.
-
-**Alternatives.** Patching desktop packages would tie each distribution
-to our builds. Leaving the symptoms alone would force users to recover
-their panels or unlock Linux after each switch.
-
-**Consequences.** Retest desktop-specific fixes on new desktop releases.
-Remove a fix when the desktop resolves the problem or a shared interface
-can replace it.
-
----
-
-## Vulkan through Venus and KosmicKrisp
-
-**Context.** The guest needs Vulkan, OpenGL for compositors and most
-clients, and dma-buf to share buffers between clients, the compositor and
-the display. Both Vulkan drivers available on macOS, MoltenVK and
-KosmicKrisp, can run Venus. Neither supports fd or dma-buf external
-memory, DRM format modifiers or transform feedback. Both support
-`VK_EXT_external_memory_host`.
-
-**Decision.**
-
-- *Renderer.* Upstream virglrenderer, with the render server in thread
-  mode so that it stays in one process. It provides Vulkan 1.4 and
-  already backs host-visible memory with shared memory imported as host
-  memory, which the VMM can map into the guest.
-- *dma-buf.* Emulated on top of that shared memory. The renderer
-  advertises the fd, dma-buf, foreign-queue and modifier extensions to
-  the guest, with `DRM_FORMAT_MOD_LINEAR` as the only modifier. Linear
-  buffers are also what the host needs to display a guest buffer without
-  conversion.
-- *OpenGL.* Zink on Venus. Without transform feedback, Mesa limits Zink
-  to GL 2.1 and GLES 2.0, which Hyprland cannot run on. The guest sets
-  Mesa's version overrides to GL 4.6 and GLES 3.2.
-
-**Alternatives.** The older virglrenderer fork that libkrun 1.19 used
-limits the guest to a Vulkan 1.3 device without `VK_KHR_maintenance5`, which
-Zink requires.
-
-**Consequences.**
-
-- KosmicKrisp rejects colour attachments on linear images, because it
-  implements input attachments with array views, which Metal does not
-  allow on linear textures. It is patched to allow colour attachments and
-  reject input attachments instead.
-- Hyprland runs at 2560×1440, a GLES client renders at 120 frames per
-  second, and the VMM uses about 2% of one core with the desktop idle.
-- There is no software rendering fallback.
-
-**Reconsider if** KosmicKrisp gains dma-buf or modifier support, if a
-client needs input attachments on shared buffers, or if the version
-override breaks an application that depends on transform feedback.
-
-## Frames reach the app as IOSurfaces
-
-**Context.** The app owns the windows and `underlayd` owns the VM, so
-every frame crosses a process boundary. The guest's scanout buffer is
-shared memory that only `underlayd` can see, and an IOSurface cannot be
-created over existing memory with public API.
-
-**Decision.** `underlayd` blits each frame into an IOSurface and sends it
-to the app, which assigns it to a Core Animation layer. IOSurfaces travel
-as Mach ports, so the app registers a Mach service and passes its name to
-`underlayd`. Surfaces are sent once per display mode, and each frame is a
-small message that names one of them.
-
-**Alternatives.**
-
-| Option | Outcome |
-|---|---|
-| `underlayd` draws into a `CAMetalLayer` hosted by the app through `CALayerHost` | Rejected: private API |
-| The guest renders directly into IOSurface memory | Deferred: requires virglrenderer to allocate scanout blobs from IOSurfaces |
-| Copy rows on the CPU into a `CGImage` | Rejected: 111% of one core at 120 frames per second |
-| GPU blit into an IOSurface | Chosen: 43 to 56% of one core, nearly all of it the guest's own rendering. The present holds the GPU worker for about 0.7 ms at 3024×1964. |
-
-**Refinements.**
-
-- *Damage.* Each frame carries the region that changed. `underlayd`
-  copies only that region, so a blinking cursor costs a few pixels. A
-  kernel patch keeps the damage intact across page flips.
-- *Tiles.* In an earlier test, a 40-pixel animation used 0.8 ms of GPU
-  time per frame on a single full-screen layer and 0.14 ms with tiles.
-  For small updates the app overlays 256-pixel tiles on a static background.
-  When the compositor reports full-screen damage, the app replaces the
-  background directly, avoiding a layer update for every tile.
-- *Direct scanout.* The kernel offers ARGB and ABGR formats on the
-  primary plane, so a compositor can place a full-screen client's buffer
-  on it directly. `underlayd` converts channel order with a compute
-  kernel. Full-screen Chromium running the WebGL Aquarium at 120 frames
-  per second then uses 46 to 49% of the GPU instead of 52 to 54%.
-- *Shader cache.* Metal compiles each shader the first time it is used,
-  which stalls a frame for 10 to 50 ms. KosmicKrisp logs every shader it
-  compiles, and `underlayd` compiles the whole log on background threads
-  at start: 206 shaders in 36 ms when they are already cached. A shader
-  that has never been seen still stalls once.
-
-**Reconsider** the zero-copy path if the blit becomes visible in the
-`frames` suite.
-
-## Frame pacing is driven by the Mac's display
-
-**Context.** A compositor draws when its page flip completes. The
-virtio-gpu driver completes flips on its own vblank timer, which runs at
-the guest's notion of 120 Hz. Its phase drifts against the Mac's vsync by
-a full period roughly every five minutes. Depending on the phase at boot,
-between 97 and 120 of every 120 frames were displayed. The rest were
-replaced before any vsync showed them.
-
-**Decision.** The Mac's display paces the guest.
-
-1. The guest kernel fences every flush of its primary plane and completes
-   the page flip when the host signals the fence.
-2. libkrun holds that fence while the display backend has a pending
-   frame for the output.
-3. The app supplies vsync times from the display link. `underlayd`
-   uses them to schedule the release, or releases on the app's report
-   when the timeline has gone idle.
-
-A fast guest can finish a second frame before the refresh that was
-meant to show the first. Count changes to a visible marker at each
-refresh to detect both replacements and repeated content. See the
-[Wayland tests](../tests/graphics/README.md#sustained-scrolling).
-
-**Tuning.** Releasing the guest exactly at the vsync left it too little
-time. Its round trip takes about 5 ms, and it missed up to 71 vsyncs in
-30 seconds. Releasing 2 ms before the vsync that shows the current frame
-produced 119.9 frames per second with no missed vsyncs. Leads of 3 and
-4 ms were no better.
-
-When two consecutive frames return in under 2.5 ms, the VMM shortens
-that output's head start to 0.5 ms. It goes back to 2 ms when a frame
-takes at least half a refresh period, or when the output or timeline
-resets. A single quick frame after a slow one leaves the timing alone.
-The decision uses existing release and arrival timestamps. It adds
-no polling, interpolation or texture reads.
-
-**Consequences.** A frame that the app never reports is released after
-50 ms, so a hidden window slows the guest to 20 frames per second and
-does not stop it. A guest without the kernel parameter, or
-`underlayd --pace guest`, uses the guest's timer as before.
-
-**Reconsider if** the latency suite shows that the extra hop costs more
-than it gains.
-
-## Built-in and external displays are both supported
-
-**Context.** A MacBook can move between its built-in panel and a desk
-with external monitors. A saved Linux layout should survive docking,
-undocking and a change in the order macOS lists the screens.
-
-**Decision.** Give the guest eight virtual outputs. Match each physical
-display by identity and keep its output assignment across reconnects.
-Linux sees a hotplug event when the assignment changes. Each output
-follows its own refresh rate. With the lid closed, Linux sees a closed
-lid and logind ignores the lid switch while docked.
-
-**Displays** assigns screens to Linux or macOS. New screens follow the
-display defaults. Press ⌃⌥⌘D in full screen to switch the display under
-the pointer. Connecting a display while working in macOS leaves Linux
-in the background. If all displays belong to macOS when the user asks
-for Linux, Underlay uses the display under the pointer. With a single
-screen, Linux uses that screen.
-
-When the systems share a desk, the Mac’s display arrangement determines
-where the pointer can cross. At a shared edge, Underlay transfers the
-pointer to the neighboring display and keyboard focus follows it. Moving
-back places the Linux cursor where the pointer entered. ⌃⌥⌘H switches
-all displays back to macOS.
-
----
-
-## The trackpad is passed through raw
-
-**Context.** The trackpad can be forwarded as the mouse events macOS
-derives from it, or as the touches themselves.
-
-**Decision.** The app converts the trackpad's touches into a multitouch
-trackpad of the same physical size, and its Force Touch click into the
-trackpad's single button. The guest's libinput does the rest.
-
-**Consequences.**
-
-- Tapping, scrolling, gestures and acceleration behave as on any Linux
-  laptop and follow the guest's settings.
-- Delivery from the app to the guest's evdev device takes under a
-  millisecond.
-- The pointer lives in the guest, so the Mac's cursor is detached from
-  the mouse and hidden while the app is in front.
-
-**Reconsider if** macOS's own trackpad gestures interfere. An application
-cannot take them from the window server.
-
-## The host draws the guest's cursor
-
-**Context.** A compositor that draws the pointer into its own frames puts
-the whole frame pipeline between the mouse and the screen, and renders a
-frame for every motion.
-
-**Decision.** The guest uses virtio-gpu's cursor plane. `underlayd`
-forwards the cursor image and position to the app, which draws it in a
-separate layer.
-
-**Consequences.**
-
-- Pointer motion is one Core Animation commit after the guest's input
-  handling, and the guest redraws nothing.
-- Compositors that do not set the hotspot capability are never offered a
-  virtio cursor plane by DRM. A kernel patch offers it to them.
-- A compositor that draws its own cursor still works.
-
-## Media keys go to the guest
-
-**Decision.** While the app is in front, the volume, mute and playback
-keys are sent to the guest as the XF86 keys of a Linux laptop, and the
-function row's Mission Control, Spotlight, Launchpad, Dictation and Do
-Not Disturb keys are sent as their Linux counterparts. The guest's
-desktop binds them as it sees fit.
-
-Brightness and keyboard backlight keys stay with macOS. The guest has no
-backlight device, and the Mac's display and keyboard are the ones that
-change.
-
-**Consequences.** Guest sound plays through the Mac's default output, so
-the guest's volume is a level beneath the Mac's. This matches how
-software volume sits beneath hardware volume on any Linux laptop.
-
-**Reconsider if** a guest backlight device that forwards to the Mac is
-added.
-
----
-
-## The clipboard is synchronised on switching
-
-**Context.** Continuous synchronization would expose every item copied
-on the Mac to a background guest.
-
-**Decision.** The Mac's pasteboard is sent to the guest when the app
-comes to the front, and the guest's most recent copy is placed on the
-pasteboard when the app goes to the back. Users can disable either direction independently.
-
-**Consequences.**
-
-- A background guest can’t read new Mac clipboard contents. A password
-  still on the clipboard when you switch to Linux can cross with you.
-- Each copy has one representation: PNG if it contains an image, UTF-8
-  text otherwise. Rich text arrives as plain text.
-- A helper in each Wayland session uses the compositor’s data-control
-  protocol. GNOME lacks this protocol, so the helper uses Xwayland and
-  relies on Mutter to keep the X and Wayland selections in sync.
-
-## Suspend goes through logind
-
-**Context.** The guest cannot suspend for real, because that resets its
-virtio devices permanently. With suspend disabled, closing the lid does
-not lock the session, and `systemctl suspend`, a desktop's suspend button
-and an idle daemon's timeout all fail.
-
-**Decision.** Suspend runs through logind, which is what lockers and idle
-daemons listen to. Only the final step, which would write
-`/sys/power/state`, is replaced: `systemd-suspend.service` runs
-`underlay-agent suspend`, which tells the host that the guest is
-suspended and returns when the host reports the wake.
-
-- Suspend in Linux or Underlay waits for an explicit resume.
-- A sleep that starts on the Mac is held for up to eight seconds while
-  the agent asks logind to suspend.
-
-**Alternatives.** Leaving suspend disabled, or locking from the agent
-with `loginctl lock-sessions` when the Mac sleeps. The latter only
-reaches lockers that listen for that signal and does nothing for a
-suspend started in the guest.
-
-**Consequences.** Waking the Mac resumes only a session it suspended.
-Linux system services can still run while the desktop is suspended.
-
-**Reconsider if** the VMM learns to restore virtio devices after a real
-suspend.
-
-## Idle timing belongs to the Mac
-
-**Context.** A desktop measures idleness by the input it receives, and
-the guest receives none while the user works in macOS. Plasma's defaults
-would lock the session after five minutes and suspend after fifteen.
-
-**Decision.**
-
-1. While Linux does not have the input (the app is not in front, or its
-   screens are put away), the agent holds an idle inhibitor in each
-   session, through `org.freedesktop.ScreenSaver` or GNOME's session
-   manager, as a video player would. The desktop does not dim, lock or
-   sleep for time spent in macOS, whichever desktop it is. The starting
-   configurations of Plasma and GNOME also disable their idle timers.
-2. While the guest is in front and has drawn at least twenty frames per
-   second for half a minute, the app keeps the Mac's display awake. This
-   covers video playback in the guest, which is not input to the Mac.
-
-**Consequences.** An animation that never ends keeps the display on, as a
-video would. That is the cost of not inspecting each desktop's idle
-inhibitors. Users who want the guest's own timers can enable them in the
-desktop's settings; they then count only time spent in Linux.
-
----
-
-## One Cargo workspace for host and guest
-
-**Context.** The three components are built with different toolchains
-for different systems. The tree could be divided by component or by
-toolchain.
-
-**Decision.** All Rust code lives in `crates/` under one workspace,
-whichever side it runs on. One `Cargo.lock` pins the versions that the
-host and the guest must agree on, and lints are shared. The Swift app lives
-in `host/`, Linux packaging in `guest/` and release scripts in `dist/`.
-
-**Reconsider if** the guest crates' Linux-only dependencies make the
-workspace awkward to check on the Mac.
-
-## The harness uses public tools only
-
-**Context.** The benchmarking harness needs per-process CPU use, idle
-wakeups and package power.
-
-**Decision.** Per-process figures come from `top -l -d`, which needs no
-privileges. Package power and kernel wakeup counts come from
-`powermetrics`, which needs root. A run without `powermetrics` is kept
-and marked unofficial.
-
-**Alternatives.** Reading `proc_pid_rusage` and IOReport directly would
-remove the dependency on `top`, but still requires root for power and
-ties the harness to private API that changes between macOS releases.
-
-**Reconsider if** running `top` becomes visible in the baseline. It
-currently costs about 1% of one core.
+| Music and Spotify | MPRIS |
+| Mac apps in the launcher | Desktop entries |
+| Camera cutout | A D-Bus property on `org.underlay.Host` |
+
+Some problems belong to a particular desktop. For example, after a
+monitor disconnects, Plasma can leave all its panels on missing outputs.
+Underlay checks for a panel on a connected output before moving one.
+Hyprland needs an initial bar, launcher and key bindings. The installer
+leaves existing configuration files in place.
+
+### Why run a guest agent?
+
+A virtual power button can open a confirmation dialog when the Mac app
+is already quitting. The guest clock also stops while the Mac sleeps.
+Waiting for network time leaves Linux with the wrong time after wake.
+
+`underlay-agent` uses a vsock connection to receive shutdown requests
+and set the clock after wake, even without a network connection. If the
+agent is unavailable, the host falls back to the virtual power button.
+The [security guide](security.md) describes which requests can travel
+in the other direction and what macOS allows them to do.
+
+## Graphics
+
+### Why patch libkrun?
+
+libkrun 2 provides the VM, virtual devices and display callbacks. Underlay
+needs Core Audio on macOS, access to the guest’s display buffers and a
+way to delay a guest page flip until the Mac can present the frame.
+The [libkrun patches](patches.md#libkrun) supply these pieces. The Mac
+adapter uses `DisplayContext` and `DisplayInfoWriter` to connect them
+to the renderer.
+
+### Vulkan through Venus and KosmicKrisp
+
+Linux Vulkan applications send commands through Venus to virglrenderer.
+On the Mac, KosmicKrisp translates Vulkan to Metal. OpenGL applications
+use Zink, which translates OpenGL to Vulkan. Both paths use the same
+driver and buffer sharing code.
+
+Linux applications and compositors exchange buffers through dma-buf.
+Metal has no matching Linux file descriptors or DRM format modifiers.
+The [renderer patches](patches.md#virglrenderer) use shared memory
+imported through `VK_EXT_external_memory_host` and expose only a linear
+layout. This lets the compositor and host agree on the location of each
+row of pixels.
+
+Two limitations affect applications.
+
+- Metal restricts array views of linear textures. KosmicKrisp allows
+  these images as colour attachments but rejects input attachments.
+- Without transform feedback, Zink advertises OpenGL 2.1 and GLES 2.0.
+  Hyprland needs a newer GLES version. Underlay sets the reported versions
+  to OpenGL 4.6 and GLES 3.2. The overrides don’t add transform feedback,
+  so applications that rely on it can still fail.
+
+### Why copy a frame into an IOSurface?
+
+The VM process owns the guest’s display buffer. The Mac app owns the
+window. A CPU copy of a high-resolution display at 120 Hz is expensive,
+and the guest’s shared memory cannot be handed directly to Core Animation
+as an IOSurface.
+
+`underlayd` uses the GPU to copy changed pixels into an IOSurface.
+The app receives a Mach message identifying the surface. For small
+updates, it replaces only the affected [tiles](architecture.md#presentation).
+When the compositor reports that the entire screen changed, the app
+replaces the background layer in one operation.
+
+### Frame pacing is driven by the Mac's display
+
+The compositor uses page flip completion to decide when to draw again.
+An independent guest timer drifts relative to the Mac display. A frame
+can miss a refresh, or a second frame can replace it before it appears.
+
+The kernel attaches a fence to each primary plane flush. libkrun holds
+the fence while the frame is pending. The app supplies the refresh times
+for that output, and `underlayd` schedules the fence release.
+
+By default, the guest gets a 2 ms head start to begin its next frame.
+After two consecutive round trips under 2.5 ms, the lead drops to 0.5 ms
+to reduce replacements. A round trip of at least half a refresh period
+restores the original lead. Each display adapts independently.
+
+If the app stops reporting frames, a 50 ms deadline lets the guest keep
+drawing. The [scrolling test](../tests/graphics/README.md#sustained-scrolling)
+checks for repeated and replaced frames by sampling a visible marker
+at each refresh.
+
+## Displays and input
+
+Underlay starts the VM with eight virtual outputs. Matching physical
+displays to stable outputs lets Linux remember a layout across docking,
+lid changes and reconnects. Linux sees an ordinary monitor connection or
+disconnection when you switch one display between systems.
+
+In full screen, the app forwards trackpad contacts and the physical click.
+The virtual trackpad has the same dimensions as the Mac trackpad, so
+libinput can interpret movement and gestures using Linux settings.
+A mouse sends relative motion. macOS can still intercept system gestures.
+
+A relative device cannot tell Linux where the Mac pointer was when you
+switched. A separate [absolute pointer](architecture.md#trackpad-and-mouse)
+places the cursor on entry and follows the Mac pointer in windowed mode.
+When the compositor supplies a cursor plane, the app can move the cursor
+without waiting for a full desktop redraw. A software cursor travels
+with the desktop frame.
+
+Volume and playback keys go to Linux while it has focus. Mac output volume
+still limits how loud Linux can play. Brightness and keyboard backlight
+keys stay with macOS because it controls the physical hardware.
+
+## Clipboard, sleep and idle time
+
+Continuous clipboard sharing would give a background machine each new
+item you copy on the Mac. Underlay transfers the clipboard when you
+switch systems. A password still on the clipboard can cross with you.
+You can disable either direction in **Settings → Integrations**.
+
+The guest needs to lock its session on sleep, but libkrun cannot restore
+all the virtual devices after a kernel suspend. Underlay keeps logind’s
+normal sleep notifications and replaces the final suspend step with a
+[wait for the host](architecture.md#suspend). Linux services can keep
+running. Waking the Mac resumes a session suspended by Mac sleep.
+A session you suspended yourself waits for you to resume it.
+
+Time spent working in macOS would otherwise count as inactivity in Linux.
+The agent requests an idle inhibitor while Linux is in the background.
+In the other direction, a video playing in Linux generates frames without
+Mac input. After 30 seconds at 20 frames per second or more in front,
+the app keeps the Mac display awake. A continuous animation can have
+the same effect.

@@ -6,7 +6,9 @@ GTK3 and the current kit, then power off the machine.
 
 Keep `disk.img.conf` beside `disk.img`. The harness reads the kernel
 arguments from the `arguments=` line and detects the Wayland socket after
-boot. Use the same signed VMM, kit, kernel and base disk for all variants.
+boot. Set `FIXTURE` to the directory containing the disk, `APP` to the
+signed app bundle, `IMAGE` to the uncompressed kernel and `RUN` to a new
+results directory. Use the same VMM, kit, kernel and disk for all variants.
 
 ```sh
 for variant in host guest hotspot full; do
@@ -58,8 +60,8 @@ Neither measure establishes when pixels were visible on a panel.
 that had no new frame. A frame can also be replaced before acknowledgement.
 `unacknowledged` counts steady frames whose generation and sequence were
 never reported, including checks outside the steady window. Check `dropped`
-separately. This is
-the change in the VMM surface starvation counter within the steady window.
+separately. It counts surface starvation events in the VMM during the
+steady window.
 The 25 ms counters are retained for older runs. At 120 Hz a single empty
 slot already produces a 16.67 ms interval. `atomic.txt` records KWin messages
 mentioning atomic modesetting, if any.
@@ -85,25 +87,13 @@ maximum in milliseconds. At 80 samples nearest-rank p99 equals the maximum.
 The test excludes capture, AppKit, WindowServer and the panel. It exercises
 discrete inputs, with no simulation of sustained scrolling or momentum.
 
-## Findings on 15 December 2026
+## Partial copies
 
-Two passes on Debian Plasma produced GTK callback p95 of 19.15–19.24 ms
-with host pacing and 17.72–18.28 ms with guest pacing. Neither had
-intervals above 25 ms after warmup. This small, synthetic sample cannot
-justify changing kernel defaults. The atomic client saw two planes by
-default. With hotspot negotiation required it saw one until opt-in. Both
-settings produced framebuffer updates and zero cursor move messages during
-the pointer sweep. Check other compositors before drawing conclusions about
-the cursor plane. The two hotspot runs overlapped during startup, so their
-timings are excluded.
-
-Every observed steady-state frame had full-screen damage, including with
-small GTK repaints. The standalone Metal test therefore compares the two
-copy paths directly. It alternates two 3840×2160 buffers, checks pixels
-at three rows after every copy, and prints 240 raw durations per pass after
-16 warmup frames. Clipped copies measured 161 µs median in both passes,
-against 643 and 645 µs for full copies. Investigate where damage becomes
-full in the compositor and kernel before claiming that gain on the desktop.
+The standalone Metal test (`alternating_damage`) compares clipped and
+full copies independently of the compositor. It alternates two 3840×2160
+buffers, checks pixels at three rows after each copy and prints 240 raw
+durations per pass after 16 warmup frames. A faster clipped copy helps
+only when the compositor reports partial damage.
 
 ## Zink texture borders on a disposable Debian guest
 
@@ -136,41 +126,6 @@ swiftc -O host/Sources/Underlay/Tiles.swift tests/graphics/layers.swift -o /tmp/
 
 This times 2,000 calls after 100 warmup iterations per case on detached
 Core Animation layers. It excludes WindowServer, GPU work and display time.
-
-## 0.3.0 desktop comparison on 16 December 2026
-
-On one M4 Pro, the 120 Hz marker probe gave the following pooled results
-using the candidate helpers from defc557. Each boot contributed 80 presses,
-80 clicks and 80 wheel steps after warmup. Two runs concurrent with another
-guest installation are excluded. Compare desktop and distro pairs cautiously.
-A controlled compositor comparison would use the same underlying image.
-
-| Fixture | Boots | Input to simulated refresh p50 / p95 (ms) | Partial / steady animation frames |
-| --- | ---: | ---: | ---: |
-| Arch Hyprland | 2 | 8.59 / 12.52 | 94 / 94 |
-| Debian 13 Plasma | 2 | 17.54 / 23.20 | 0 / 113 |
-| Fedora 45 Plasma | 3 | 17.47 / 22.69 | 0 / 111 |
-| Ubuntu 26.04 GNOME | 2 | 17.74 / 21.21 | 0 / 110 |
-
-The animation column comes from a separate run per desktop. All four had
-zero empty slots in the short steady windows. Ten Arch frames were replaced
-before acknowledgement. These results cannot establish sustained smoothness.
-
-Both Plasma fixtures produced 120 full frames and zero cursor moves in
-the pointer sweep. GNOME sent 19 full frames against 15 at idle. Hyprland
-sent 120 cursor moves **and** 120 full frames. Requiring hotspot negotiation
-on Arch reduced the full frames to two and eliminated separate cursor moves.
-Repeat the sweep with input latency and primary plane tracing before
-changing defaults.
-
-On Fedora with the current settings KWin reported disabling atomic mode
-setting. In two separate 3024×1964 traces the kernel reported zero clips
-on all 478 calls per run and 239 full flushes per run. See KWin 6.8.4's
-[capability check](https://github.com/KDE/kwin/blob/v6.8.4/src/backends/drm/drm_gpu.cpp#L194-L201)
-and [damage property](https://github.com/KDE/kwin/blob/v6.8.4/src/backends/drm/drm_pipeline.cpp#L294-L296).
-Two A–B–B–A comparisons at 120 Hz (one per Plasma fixture) found no
-partial frames with either setting. The four hotspot runs had 23 empty
-refresh slots in total against zero in the controls.
 
 ## Sustained scrolling
 
@@ -299,3 +254,52 @@ Compare completed swaps, timeouts and marker progress. A blocked client
 is a failure. Keep the trace and check the last change of the marker.
 A timeout alone cannot distinguish a lock inversion from a compositor
 or queue stall. These changing sizes are unsuitable for comparing fps.
+
+## Historical results
+
+### Debian Plasma, 15 December 2026
+
+Two passes on Debian Plasma produced GTK callback p95 of 19.15–19.24 ms
+with host pacing and 17.72–18.28 ms with guest pacing. Neither had
+intervals above 25 ms after warmup. The atomic client saw two planes by
+default. With hotspot negotiation required it saw one until opt-in. Both
+settings produced framebuffer updates and zero cursor move messages during
+the pointer sweep. The two hotspot runs overlapped during startup, so their
+timings are excluded.
+
+Every observed steady-state frame had full-screen damage, including with
+small GTK repaints. In the standalone Metal test, clipped copies took
+161 µs at the median in both passes. Full copies took 643 and 645 µs.
+The desktop runs didn’t use the clipped path.
+
+### Underlay 0.3.0, 16 December 2026
+
+On one M4 Pro, the 120 Hz marker probe gave the following pooled results
+using the candidate helpers from defc557. Each boot contributed 80 presses,
+80 clicks and 80 wheel steps after warmup. Two runs concurrent with another
+guest installation are excluded. Compare desktop and distro pairs cautiously.
+A controlled compositor comparison would use the same underlying image.
+
+| Fixture | Boots | Input to simulated refresh p50 / p95 (ms) | Partial / steady animation frames |
+| --- | ---: | ---: | ---: |
+| Arch Hyprland | 2 | 8.59 / 12.52 | 94 / 94 |
+| Debian 13 Plasma | 2 | 17.54 / 23.20 | 0 / 113 |
+| Fedora 45 Plasma | 3 | 17.47 / 22.69 | 0 / 111 |
+| Ubuntu 26.04 GNOME | 2 | 17.74 / 21.21 | 0 / 110 |
+
+The animation column comes from a separate run per desktop. All four had
+zero empty slots in the short steady windows. Ten Arch frames were replaced
+before acknowledgement. These results cannot establish sustained smoothness.
+
+Both Plasma fixtures produced 120 full frames and zero cursor moves in
+the pointer sweep. GNOME sent 19 full frames against 15 at idle. Hyprland
+sent 120 cursor moves **and** 120 full frames. Requiring hotspot negotiation
+on Arch reduced the full frames to two and eliminated separate cursor moves.
+
+On the Fedora fixture, KWin reported disabling atomic modesetting. In two separate 3024×1964 traces the kernel reported zero clips
+on all 478 calls per run and 239 full flushes per run. See KWin 6.8.4's
+[capability check](https://github.com/KDE/kwin/blob/v6.8.4/src/backends/drm/drm_gpu.cpp#L194-L201)
+and [damage property](https://github.com/KDE/kwin/blob/v6.8.4/src/backends/drm/drm_pipeline.cpp#L294-L296).
+Two A–B–B–A comparisons at 120 Hz (one per Plasma fixture) found no
+partial frames with either setting. The four hotspot runs had 23 empty
+refresh slots in total against zero in the controls.

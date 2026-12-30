@@ -10,17 +10,15 @@ For a controlled Wayland workload on disposable disks, see
 
 ## Results
 
-Each run of a suite writes one JSON file to
-`local/results/<suite>-<label>-<unix time>.json`. Each file includes the following details.
+Each run writes measurements to
+`local/results/<suite>-<label>-<unix time>.json`. Use `--out` to choose
+another directory. The report includes the Mac model, macOS build,
+power source and Git commit. A `-dirty` suffix means tracked files
+had local changes. Git ignores the `local/` directory.
 
-- the Mac's model and macOS build
-- the commit, with a `-dirty` suffix if the tree had uncommitted changes
-- the guest image version
-- the power state
-- the measurements
-
-`local/` is not tracked. Results describe one machine and are not part of
-the project.
+When available, the report also records the bundled guest kit and
+the image version. The kit packaged with the app can differ from the
+version running in the VM.
 
 A run that is too short, or that lacks a required data source, is marked
 *unofficial* in its result file and in the printed summary. Missing data
@@ -60,10 +58,10 @@ cargo build --release --locked -p underlay-bench
 ### Idle cost
 
 ```sh
-# A native baseline: ten minutes with powermetrics.
+# Record ten minutes on macOS with Linux stopped.
 ./target/release/underlay-bench idle --label native --powermetrics
 
-# Compare the VM with the most recent native run.
+# Start Linux, then compare it with the most recent native run.
 baseline=$(ls -t local/results/idle-native-*.json | head -n 1)
 ./target/release/underlay-bench idle --label underlay --target underlayd \
     --powermetrics --baseline "$baseline"
@@ -78,6 +76,12 @@ baseline=$(ls -t local/results/idle-native-*.json | head -n 1)
 
 ### Boot time
 
+The default command launches `target/Underlay.app/Contents/MacOS/Underlay`
+and watches `~/Library/Logs/Underlay/console.log`. The command must start
+the machine and stop it on SIGTERM. If it only opens the library, use
+`--command` to supply a launcher for your test machine. Use `--console`
+if it writes the serial log elsewhere.
+
 ```sh
 ./target/release/underlay-bench boot --label underlay
 ```
@@ -87,9 +91,9 @@ booted with `quiet`, are recorded as missing.
 
 ### Frame delivery
 
-The app must be running. It records when each guest frame reached a layer
-and every vsync of its display. The workload runs for the duration of the
-recording.
+Start Linux first. The harness records when each guest frame reaches a
+layer and when the display refreshes. The example uses an SSH host named
+`guest` with `es2gears_wayland` installed and access to the Wayland session.
 
 ```sh
 ./target/release/underlay-bench frames --label underlay \

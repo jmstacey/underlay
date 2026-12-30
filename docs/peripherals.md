@@ -24,8 +24,8 @@ If no controller appears, check that the guest has an updated
 With a cached Debian guest that includes Python 3, run
 `python3 tests/platform.py --gamepads --agent PATH_TO_LINUX_AGENT`
 to check virtual devices, buttons, axes, neutral reports and reconnects.
-The Swift tests use a controller snapshot. Physical controllers and games
-still need separate verification.
+The Swift tests use a controller snapshot. They don’t exercise physical
+controllers or games.
 
 ## USB device handoff (experimental)
 
@@ -65,12 +65,9 @@ The **whole device** goes to Linux, including any OTP, smart-card or keyboard
 interfaces. Mac apps lose access while the device is attached. Built-in Touch
 ID and platform passkeys remain separate.
 
-FIDO registration and sign-in on hardware have not been verified. A dedicated
-CTAPHID bridge could restrict access to the FIDO interface and avoid handing
-over the rest of the device. It would need separate authorization, cancellation
-and disconnect handling, plus a guest UHID endpoint.
+FIDO registration and sign-in with a physical key remain unverified.
 
-### Implementation and test boundaries
+### How USB handoff works
 
 The helper and protocol are adapted from Michael Kuehl's
 [USB implementation](https://github.com/ratchethq/underlay/tree/475bbc57e11d3d73f985c09cf8cf49f4aecad624)
@@ -92,12 +89,10 @@ Run `swift test --package-path host` and `cargo test -p underlay-proto usb`.
 On Linux run `cargo test -p underlay-agent usb`. On a Mac with a cached
 Debian base, use `python3 tests/platform.py --agent PATH_TO_LINUX_AGENT`
 to simulate USB enumeration and port release twice. That test exercises the
-guest and transport without capturing a physical device. Before promoting this beyond
-experimental, test exclusive capture after dropping privileges, simultaneous
-identical adapters, cable removal during I/O, failed guest enumeration,
-Control-C and shutdown followed by immediate use on the Mac. These hardware
-checks are outstanding. A signed helper with per-device approval and live
-release in Sharing would remove the Terminal step.
+guest and transport without capturing a physical device. It cannot verify
+exclusive access after the helper drops privileges, distinguish identical
+physical adapters or test removal during a transfer. Recovery after a
+failed connection and immediate reuse on the Mac also need hardware tests.
 
 ## Sound
 
@@ -115,8 +110,6 @@ Linux keeps the stream open, granting access again allows recording to resume.
 After fetching libkrun with `vendor/build.sh`, run `tests/audio.sh` for
 the simulated tests. It applies the patches to a disposable source copy and
 checks Core Audio state changes and event timeouts.
-The hardware playback test stays disabled.
-
-Test actual Bluetooth route changes, sleep and wake, microphone denial and
-recovery separately. Measure callback latency and underruns under guest load
-before moving queue handling to a worker with bounded preallocated buffers.
+These tests don’t play or record audio. To check a physical device, change
+the Bluetooth output during playback, put the Mac to sleep and wake it,
+then revoke and restore microphone access during a recording.

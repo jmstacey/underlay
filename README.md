@@ -39,7 +39,7 @@ the desktop you choose.
 
 To send shortcuts such as **⌘Tab** to Linux, allow **Accessibility** in
 **Underlay → Settings → Permissions**. You can set up Linux without it.
-[Microphone and camera access](docs/camera.md) are optional too.
+[Microphone](docs/peripherals.md#sound) and [camera access](docs/camera.md) are optional too.
 
 ## Usage
 

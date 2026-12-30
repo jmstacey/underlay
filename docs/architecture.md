@@ -95,7 +95,7 @@ The app selects a verified platform for each VM and launches `underlayd`
 with `--kernel Image --cmdline ...`. The builder records the root device,
 file system, subvolume and security module in `machine.conf`. The app
 persists these arguments in `machine.json`. A disk without boot metadata
-is left untouched. The old Arch EFI format has no automatic migration.
+is left untouched.
 
 The read-only `underlay-kit` share carries the matching modules, guest
 agent, settings and optional camera driver. Before udev loads modules,
@@ -205,11 +205,11 @@ and sets the virtual display mode, so Linux needs no Apple display driver.
 The agent reports no notch in this mode. Clicks and trackpad presses in
 the black strip still reach Linux.
 
-**Hide the notch** is chosen per display in **Settings → Displays**, under
-each display that has a notch, and is off unless chosen. The choice follows
-the display across reconnects and takes effect the next time Linux starts.
-It applies in full screen only; switching to a window restores the full
-display mode. For a display that is not cropped, the agent publishes the
+Choose **Hide the notch** for a display in **Settings → Display Defaults**
+or in a machine’s **Displays** tab. This setting applies to all machines
+and takes effect the next time each machine starts. Underlay remembers
+the setting when the display reconnects. Switching to a window restores
+the full display mode. For a display that is not cropped, the agent publishes the
 hidden rectangle on the system bus so the desktop can keep it clear:
 
 ```sh
@@ -279,8 +279,8 @@ the window's fraction with one display, and skips placement rather than guessing
 on multiple displays without a matching layout. Relative mouse motion is scaled
 by the guest output's logical size over the Mac view's point size, so guest
 scale does not change pointer speed. On return
-to macOS, it uses the latest guest cursor hotspot, even if the guest has hidden
-the cursor image; a sprite overlapping a seam keeps its hotspot in desktop
+to macOS, Underlay uses the latest guest cursor hotspot, even if the guest has hidden
+the cursor image. A sprite overlapping a seam keeps its hotspot in desktop
 coordinates. Hyprland positions its DRM cursor by its top-left corner without
 reporting the hotspot, so the guest helper also reports Hyprland's logical
 pointer position and the Mac uses that with the output layout.
@@ -385,29 +385,14 @@ can retry a failed mount using the per-boot mapping under
 ended. The app can query the daemon directly after a lost reply. Older
 guests and older libkrun builds use the saved list at the next boot.
 
-Run `python3 tests/live_shares.py BASE.img Image KIT` to exercise a
-disposable copy, including busy mounts, manual remounts, failure recovery,
-slot exhaustion and a second boot.
-
 Shares use libkrun's simplified permission model. Files keep the modes
 they have on the Mac, and every file is owned by UID and GID 1000 in the
 guest, which is the first account. The owner can be changed with
 `underlayd --share-owner UID:GID`.
 
-A libkrun patch lets the guest cache file attributes for one second and
-keep cached pages of unchanged files. The effect on common operations,
-measured against unpatched libkrun:
-
-| Operation | Patched | Unpatched |
-|---|---|---|
-| Open, read and close a small file | 66 µs | 205 µs |
-| `find` over 5,000 cached files | 7 ms | 300 ms |
-| `git status` in a repository | 1 ms | 78 ms |
-| Create 5,000 files | 0.84 s | 1.35 s |
-
-Large files are written at about 2 GB/s and read at about 4 GB/s in both
-configurations. The cost of the cache is that a change made on the Mac
-can take up to one second to appear in Linux.
+The guest caches file attributes for one second and keeps cached pages
+of unchanged files. This reduces round trips to the Mac during directory
+scans. A change made on the Mac can take up to one second to appear in Linux.
 
 ## Host and guest integration
 
@@ -545,18 +530,10 @@ a fingerprint with LocalAuthentication while Linux is in front. A
 successful check satisfies PAM. Any other outcome falls through to the
 Linux password, which is never removed from the stack.
 
-A locker's service is answered only for a user who has a session, so
-logging in still takes the password. A locker can start asking the moment
-it locks, which is when the person leaves, so its request waits in the app
-until a key or a click arrives in Linux, and only then is the fingerprint
-requested. Dismissing the prompt leaves the password.
-
-### Scrolling direction
-
-Linux controls scrolling and acceleration. Older GNOME integrations
-saved the original acceleration profile and speed before overriding them.
-The agent restores each saved value once if the user has left the override
-in place.
+A user needs an existing session to unlock with Touch ID. Initial login
+still requires the Linux password. Some lockers request authentication
+as soon as they lock. Underlay waits for a key press or click in Linux
+before showing the fingerprint prompt.
 
 ## Disk encryption
 
@@ -588,11 +565,10 @@ on success. The initramfs trusts the app for the expected UUID. See the
 
 A machine is one Linux installation. Its directory holds the disk image
 and `machine.json`, which stores the name, the distribution, the desktop,
-the kernel arguments of a machine that boots directly, processor count,
-memory, disk size and shared folders. The library, the app's window,
-lists the machines and creates, starts, renames, duplicates and deletes
-them. Each machine has Overview, Sharing, Resources, Displays and Snapshots
-tabs. A Settings menu at the foot of the sidebar opens app preferences.
+kernel arguments, processor count,
+memory, disk size and shared folders. The library lists all machines. You can create,
+start, rename, duplicate and delete them there. **Settings** at the bottom
+of the sidebar opens preferences for all machines.
 
 `LibraryModel` owns one `AppPreferences` instance even with an empty library.
 It keeps the running `SettingsModel` wired to the guest when a different
@@ -601,33 +577,28 @@ preserves the selection, while a guest toolbar action targets the running
 machine. The restart banner compares saved settings with the booted
 configuration and identifies the affected machine and sections.
 
-A duplicate is an APFS clone and takes no additional space until the two
-diverge. A snapshot is an APFS clone of the disk as well, kept in the
-machine's `snapshots` directory, taken and restored while the machine is
-off. One machine runs at a time: starting another powers the running one
-off and opens the app again on the new one.
+Duplicates and disk snapshots use APFS clones. They share storage with
+the original until their contents diverge. Underlay stores snapshots in
+the machine’s `snapshots` directory. The machine must be off to take or
+restore a snapshot.
 
-The app opens on the library and starts a machine when asked to. A new
-machine uses the same distribution picker as first run. Browsing leaves
-a running machine alone. After confirmation, Underlay powers it off and
-reopens with just the selected distribution or image path. Account and
-disk credentials are collected after this handoff. The library shows disk
-preparation progress and then the live console until the requested
-session or login screen appears.
-See the [first-run review](first-run.md) for recovery and verification. Closing a
-window leaves Underlay in the menu bar and preserves the machine's state.
-Powering off from Linux, the menu bar or the library reopens the library.
-⌃⌥⌘Q powers off the current machine and returns to the library.
-Quit shuts Linux down and exits Underlay.
+Only one machine can run at a time. Browsing distributions leaves the
+running machine alone. After you confirm the switch, Underlay powers it
+off and reopens with the selected distribution or image path. It asks
+for account and disk credentials after the switch.
+
+Closing a window leaves Underlay in the menu bar. Powering off Linux,
+including with ⌃⌥⌘Q, returns to the library. Quitting Underlay shuts
+down Linux and exits the app.
 
 The library always shows the guest preview when a frame is available.
 Live updates stay in memory. Underlay saves the last view as `preview.png`
 in the machine folder when opening the library from full screen or powering
-off. Older installations with previews disabled resume saving on the next run.
+off.
 
 | Setting | Default |
 |---|---|
-| `cpus` | All of the Mac's cores but two |
+| `cpus` | The Mac’s active processor count minus two, with a minimum of two |
 | `memoryMiB` | Half of the Mac's memory |
 | `diskGiB` | 128. The disk can be enlarged but not shrunk. |
 | `encryptedVolume` | LUKS UUID, present only for encrypted disks. |
@@ -678,50 +649,40 @@ base saves the image download. Installing desktop packages still needs a network
 
 ### First-run window
 
-On the first launch with an empty library, the user practices ⌃⌥⌘H.
-The library flags missing Accessibility access for shortcuts. The user
-can create, import and duplicate machines without granting any macOS
-permissions. Camera sharing starts off for each machine, even when
-macOS has already granted camera access.
-
-The user selects a distribution, desktop or console, account, login mode
-and disk protection. Once Linux starts, the library shows its console
-until the session is ready. Imports keep their existing accounts and skip
-desktop provisioning.
-
+The [setup guide](first-run.md) describes how the app creates the
+account, detects a working session and recovers after an interruption.
 The app sends account details to the agent in memory. The guest reads
-them from a root-only file on tmpfs and removes the file. If no account
-arrives, the guest asks for one on its console. For a desktop install,
-`firstboot` records the desktop and username in
+them from a root-only file on tmpfs and removes it. If no account
+arrives, `firstboot` prompts on the console.
+
+For a desktop install, `firstboot` records the desktop and username in
 `/var/lib/underlay/pending-desktop` before marking the account created.
-The pending file permits another attempt on reboot. It is removed when
-`setup-desktop` succeeds.
+A reboot retries the installation if that file still exists. A successful
+install removes it. Console installs and imports skip desktop setup.
 
 ### Desktop setup
 
-`firstboot` runs `/usr/lib/underlay/setup-desktop` with the chosen
-desktop. On Arch it installs the following from Arch's repositories:
+`firstboot` runs `/usr/lib/underlay/setup-desktop` for the chosen desktop.
+On Arch, each desktop gets PipeWire, WirePlumber, NetworkManager, rtkit,
+fonts and Chromium.
 
-| Choice | Installed |
+| Arch desktop | How the session starts |
 |---|---|
-| Every choice | PipeWire with WirePlumber, NetworkManager, rtkit, fonts and Chromium |
-| KDE Plasma | Plasma and its companions, started from the login shell on the first console |
-| Hyprland | Hyprland with a complete starting configuration, started the same way |
-| GNOME | GNOME with GDM, because GNOME Shell requires a session that logind classifies as graphical |
-| None | Nothing further |
+| KDE Plasma | Plasma Login Manager for manual sign-in, the first console for automatic login |
+| Hyprland | The first console, with a launcher, bar and key bindings |
+| GNOME | GDM starts a graphical session that logind can identify |
 
-On the other distributions it installs the distribution's own desktop
-groups and a browser: `@gnome-desktop` or `@kde-desktop` on Fedora,
-followed by the switch to the Workstation or KDE edition;
-`ubuntu-desktop-minimal` or `kubuntu-desktop` on Ubuntu; `gnome-core` or
-`kde-plasma-desktop` on Debian. Hyprland is offered on Arch only.
+Fedora, Ubuntu and Debian use their own desktop packages.
 
-A starting configuration is written to the account's home directory only
-where the desktop's defaults do not suit the machine. Existing files are
-never overwritten, and package updates do not touch them.
+| Distribution | GNOME | KDE Plasma |
+|---|---|---|
+| Fedora | `@gnome-desktop` and the Workstation edition | `@kde-desktop` and the KDE edition |
+| Ubuntu | `ubuntu-desktop-minimal` | `kubuntu-desktop` |
+| Debian | `gnome-core` | `kde-plasma-desktop` |
 
-Plasma and GNOME start with their idle timers disabled, because time
-spent in macOS would otherwise count as idle time in the guest.
+The installer leaves existing desktop configuration files in place.
+On fresh installs, Plasma and GNOME start with idle timers disabled so
+that time spent in macOS doesn’t lock the Linux session.
 
 ## Guest package updates
 

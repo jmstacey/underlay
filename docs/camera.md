@@ -50,10 +50,12 @@ device named Underlay Camera.
 `swift test --package-path host --filter WebcamTests` checks consent,
 peer identity, cancellation, deadlines and synthetic pixel packing.
 `guest/tests/kit.sh` exercises module inclusion and rollback. Neither
-requires a physical camera. Before release, test real application capture,
-the last reader closing, fast user switching, sleep, deny, revoke and
-disconnect on both Arch and an imported guest. Observe the camera
-indicator and confirm that a fresh reader sees no previous session frame.
+requires a physical camera.
+
+To check capture on a Mac, close the last Linux app using the camera and
+watch the camera indicator. Reopen the app and check that the first frame
+comes from the new session. Repeat after sleep, a user switch and revoking
+camera access.
 
 Adapted from [Robert Borg's PR #5](https://github.com/seg6/underlay/pull/5)
 at `76d2ad8834b434acf7714e1d11d172b4e53528cc`, GPL-3.0-only. This includes

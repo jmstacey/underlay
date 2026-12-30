@@ -2,10 +2,9 @@
 
 The Mac build applies the series in `patches/<project>/`. The guest
 build applies the kernel patches in `guest/kernel/`. Each row lists the
-base version you need to reproduce the build. For the earlier libkrun
-1.19 review, see [the 0.2.0 notes](patch-review.md).
+base version you need to reproduce the build.
 
-| Project | Base | Patches | Applied by |
+| Project | Base | Underlay patches | Applied by |
 |---|---|---|---|
 | [libkrun](#libkrun) | v2.0.0 at `3501004` | 12 | `vendor/build.sh`, with `git am` |
 | [virglrenderer](#virglrenderer) | `main` at `b3a13ac` | 3 | `vendor/build.sh`, with `git am` |
