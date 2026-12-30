@@ -8,6 +8,50 @@
   Linux on an Apple silicon Mac, full screen, as a single Mac app.
 </p>
 
+> **Personal fork.** This is Jon's custom build of [Underlay](https://github.com/seg6/underlay).
+> `main` mirrors upstream; `personal` (the default branch) carries the local work below.
+> Build/test details are in [LOCAL-FEATURES.md](LOCAL-FEATURES.md).
+
+## Local branch work
+
+These features are on `personal` and not upstream:
+
+| Feature | Branch | What changed |
+|---|---|---|
+| Previews off | [`feat/previews-toggle`](https://github.com/jmstacey/underlay/tree/feat/previews-toggle) | Turning previews off stops captures, saves nothing, and removes existing `preview.png` files. Upstream merged a toggle, then removed it in `95fdc3e`. |
+| 12 GiB default disk | [`fix/default-disk-12gib`](https://github.com/jmstacey/underlay/tree/fix/default-disk-12gib) | New machines start at 12 GiB, with a 12 GiB floor and 4 GiB steps; existing disks are never shrunk. Upstream starts at 128 GiB. |
+| Behave like the Mac | [`feat/behave-like-mac-0.4.1`](https://github.com/jmstacey/underlay/tree/feat/behave-like-mac-0.4.1) | macOS pointer acceleration, momentum scrolling, and separate mouse/trackpad scroll direction in full screen. KDE Plasma is the tested target; rebuild the guest agent/kit with the app. The older [`feat/behave-like-mac`](https://github.com/jmstacey/underlay/tree/feat/behave-like-mac) branch is superseded. |
+| Direct USB attachment | [`feat/usb-drive-handoff`](https://github.com/jmstacey/underlay/tree/feat/usb-drive-handoff) | Attach a USB device from the USB Devices menu with macOS administrator approval, in both the status menu and the app menu. Upstream discovers and returns devices but still needs a Terminal command to attach. The older [`feat/usb-menu`](https://github.com/jmstacey/underlay/tree/feat/usb-menu) branch is superseded. |
+| Dual-cursor debug overlay | [`feat/cursor-debug`](https://github.com/jmstacey/underlay/tree/feat/cursor-debug) | Opt-in overlay that draws both pointers to diagnose drift. Local only. |
+| Local libkrun 2 port | [`feat/libkrun-2`](https://github.com/jmstacey/underlay/tree/feat/libkrun-2) | Merged into `personal` (`df76f39`, 2026-12-28). Upstream 0.5.0 now has its own libkrun 2 port (`edc9f49`), so this port is pending reconciliation with upstream. |
+
+### Retired branches
+
+| Topic | Outcome | Archived |
+|---|---|---|
+| [`fix/no-access-gate`](https://github.com/jmstacey/underlay/tree/fix/no-access-gate) | Retired; upstream allows machines to be created and imported before macOS access grants (#25). | 2026-12-19 |
+| [`fix/dialogs-over-guest`](https://github.com/jmstacey/underlay/tree/fix/dialogs-over-guest) | Retired; upstream prompt layering keeps Linux visible while pausing guest input (#26). Local fix archived after hands-on testing. | 2026-12-19 |
+| [`feat/cross-display-pointer-placement`](https://github.com/jmstacey/underlay/tree/feat/cross-display-pointer-placement) | Retired; upstream pointer handoff, scaling and Hyprland recovery landed (#29 closed). The Mac-mode parking fix is retained in Behave like the Mac. | 2026-12-19 |
+| [`fix/usb-endpoint-stalls`](https://github.com/jmstacey/underlay/tree/fix/usb-endpoint-stalls) | Retired; upstream maps IOUSBHost stalls to `EPIPE` (`99b953e`, #34 closed). | 2026-12-17 |
+
+<details>
+<summary>Earlier archived snapshots (local <code>archive/*</code> tags)</summary>
+
+| Date | Archived work | Outcome |
+|---|---|---|
+| 2026-12-13 | `display-packed-rows`, `trackpad-wip`, `pre-rebase` | Display packing experiment dropped; Mac-style trackpad work superseded by Behave like the Mac. |
+| 2026-12-15 | `dialog-layering`, `fix/dialogs-over-guest`, `trackpad-mac-style`, `previews-toggle`, `fix/default-disk-12gib` | Early versions; dialog layering replaced by upstream; previews, disk and Mac input reworked into the active branches. |
+| 2026-12-15 | `usb-helper`, `usb-devices`, `feat/usb-devices-menu`, `feat/usb-passthrough` | First USB handoff and stall fix; evolved into `feat/usb-drive-handoff`, with the stall fix merged upstream. |
+| 2026-12-15 | `feature/reclaim-guest-memory` | Superseded by upstream guest-memory reclaim. |
+| 2026-12-15 | `local-main` | Old local `main` snapshot from before `main` became the upstream mirror. |
+| 2026-12-16 | `behave-like-mac-combined-before-split`, `personal-before-pointer-split` | Mac input split into one-topic branches; `personal` snapshot before the pointer split. |
+| 2026-12-16 – 2026-12-18 | `pr-audit/*` | Saved PR branch tips for review; superseded by upstream merges or refreshed branches. |
+| 2026-12-19 | `personal-before-upstream-0.4.0`, `upstream-0.4.0/feat/cross-display-pointer-placement`, `upstream-0.4.0/fix/no-access-gate` | Snapshot before 0.4.0 integration; retired branches preserved. |
+| 2026-12-19 | `upstream-0.4.1/fix/dialogs-over-guest` | Retired dialog fix preserved; upstream behavior accepted. |
+| 2026-12-26 | `personal-before-upstream-0.4.1` | Snapshot before 0.4.1 integration. |
+
+</details>
+
 Underlay runs Arch Linux, Fedora, Ubuntu or Debian in a virtual machine
 and gives it the whole display, the keyboard and the trackpad. Linux renders on the Mac's
 GPU at the panel's refresh rate. macOS keeps running underneath and
