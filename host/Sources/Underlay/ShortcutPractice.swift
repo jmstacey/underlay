@@ -90,7 +90,7 @@ struct ShortcutPracticePage: View {
     }
 
     private var instruction: String {
-        if practice.state.released { return practice.replay ? "Returning to Shortcuts…" : "Opening the distribution picker…" }
+        if practice.state.released { return practice.replay ? "Returning to Shortcuts…" : "Opening setup…" }
         if practice.state.recognized { return "Release the keys to continue" }
         if practice.state.held == ShortcutPractice.modifiers { return "Now press H" }
         return "Hold Control, Option and Command, then press H"
@@ -99,9 +99,9 @@ struct ShortcutPracticePage: View {
     var body: some View {
         VStack(spacing: 0) {
             Mark(size: 62)
-            Text("Switch back to macOS")
+            Text("Switch desktops")
                 .font(.system(size: 28, weight: .bold)).foregroundStyle(Theme.text).padding(.top, 14)
-            Text("Linux keeps running when you switch. Use the same shortcut to return.")
+            Text("Use the same shortcut to switch between Linux and macOS. Linux keeps running.")
                 .font(.system(size: 14)).foregroundStyle(Theme.text2).padding(.top, 9)
             Card {
                 VStack(spacing: 24) {
@@ -113,7 +113,7 @@ struct ShortcutPracticePage: View {
                         key("H", "")
                     }
                     Text(practice.state.recognized ? "Shortcut recognized" :
-                         practice.replay ? "Practice here without leaving Underlay." : "Press the shortcut now to continue.")
+                         practice.replay ? "You’ll stay in Underlay while you practice." : "Try it now to continue.")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(practice.state.recognized ? Theme.accent : Theme.text2)
                 }

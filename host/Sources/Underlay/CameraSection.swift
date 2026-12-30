@@ -119,7 +119,7 @@ struct CameraControl: View {
         )) {
             Text("Share the built-in camera")
             Text(allowed ? "Linux apps can use the camera whenever this machine runs."
-                         : "Allow camera access in Permissions.")
+                         : "Allow camera access in Settings → Permissions.")
         }
         .disabled(!allowed && !camera.shares(machine))
         if camera.machine?.id == machine.id, let problem = camera.problem {

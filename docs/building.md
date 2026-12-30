@@ -1,8 +1,10 @@
 # Building
 
-This document covers building Underlay from source: the host components
-on a Mac, the guest packages on Arch Linux ARM, and the app bundle that
-combines them.
+For a full development app on an Apple silicon Mac, start with
+[prerequisites](#prerequisites) and [run make](#iterating-on-the-app).
+If you only changed the Mac app, `make host-only` skips the Linux build.
+To build the kernel and packages on a separate ARM64 Linux machine,
+follow [Guest packages](#guest-packages).
 
 ## Contents
 
@@ -19,15 +21,17 @@ combines them.
 
 ## Prerequisites
 
-On the Mac:
+### Mac tools
 
-- Apple silicon and macOS 27 or later
+- Apple silicon and macOS 26 or later
 - Xcode's command-line tools
 - Rust
 - Go
 - Homebrew packages: `meson ninja pkgconf llvm lld libepoxy vulkan-loader
   vulkan-headers glslang spirv-tools spirv-headers spirv-llvm-translator
   libclc lua zstd`
+
+### Guest build
 
 For the guest kernel and packages, use an arm64 Linux machine with
 Docker and GnuPG. The build runs inside an Arch Linux ARM container.
@@ -36,8 +40,10 @@ Docker's Linux VM.
 
 ## Iterating on the app
 
-Choose a [local signing identity](#a-development-app-with-a-stable-identity)
-once, then run `make` after each edit.
+For the first full build, start Docker and install GnuPG with
+`brew install gnupg`. You can skip both if you supply prebuilt guest
+artifacts. Choose a [local signing identity](#a-development-app-with-a-stable-identity)
+and use it for subsequent builds.
 
 ```sh
 security find-identity -p codesigning
@@ -51,8 +57,7 @@ library. Keep the same signing identity and app path across rebuilds so
 macOS can remember permissions. Both `make` and `make host-only` require
 this identity in development mode.
 
-On the first build, start Docker and install GnuPG (`brew install gnupg`)
-for the guest build. The initial kernel build can take several hours.
+The first kernel build can take several hours.
 Subsequent builds reuse matching packages in `target/guest-builds/`.
 When an input changes, ccache and Cargo can still reuse compiler work.
 Host builds use the same incremental build scripts described below.
@@ -73,13 +78,13 @@ yourself when their sources change.
 
 ## Host components
 
-`underlayd` links three native libraries that are built from upstream
-sources with this project's patches applied. The script fetches each
-project at a pinned commit. The first build takes about ten minutes.
+The vendor script fetches pinned versions of libkrun, virglrenderer,
+Mesa and gvproxy. It applies the [local patches](patches.md) and builds
+the libraries and network helper. Allow about ten minutes for a first build.
 
 ```sh
-vendor/build.sh           # libkrun, virglrenderer and KosmicKrisp into target/vendor/
-vendor/build.sh libkrun   # rebuild one of them after changing its patches
+vendor/build.sh          # libkrun, virglrenderer and KosmicKrisp into target/vendor/
+vendor/build.sh libkrun  # rebuild one of them after changing its patches
 ```
 
 Then build `underlayd` and the app:
@@ -101,12 +106,12 @@ including Swift whole-module optimization.
 ## Running a development build
 
 ```sh
-host/.build/release/Underlay --underlayd target/release/underlayd [--windowed] -- \
+host/.build/release/Underlay --underlayd target/release/underlayd --windowed -- \
     --kernel Image --disk disk.img --cmdline "console=hvc0 $ARGUMENTS rw" \
     --share-ro underlay-kit=KIT --net gvproxy.sock
 ```
 
-Arguments after `--` are passed to `underlayd`. The app adds a
+Omit `--windowed` to start in full screen. Arguments after `--` are passed to `underlayd`. The app adds a
 `--display` argument for each screen, the control socket and the display
 service.
 
@@ -232,10 +237,10 @@ dist/bundle.sh -k Image -b builder.img -u unlock.img -p pkgs
 dist/dmg.sh  # target/Underlay.dmg
 ```
 
-The bundle contains:
+### Bundle contents
 
 - the app
-- `underlayd`, `gvproxy`, `underlay-netd` and the `underlay` command as helpers
+- `underlayd`, `gvproxy`, `underlay-netd`, `underlay-usb` and the `underlay` command
 - the vendored libraries and every non-system library they load, with
   install names rewritten to `@rpath`
 - the Vulkan driver manifest
@@ -247,66 +252,49 @@ Metal's shader cache before the desktop starts.
 
 ## Releases
 
-Releases are built by `.github/workflows/build.yml` on GitHub's runners,
-from the repository alone:
-
-1. On Linux (arm64), `guest/build.sh` builds the kernel, the guest
-   packages and both initramfs images in Arch Linux ARM containers. The
-   kernel and header packages share a cache keyed by the kernel recipe,
-   the build script and the Arch Linux ARM signing key.
-2. On macOS 27, the oldest release the app runs on, the workflow builds
-   the libraries, `underlayd` and the app, bundles them with the Linux
-   parts and makes `Underlay.dmg`. It then checks that every library in
-   the image loads and that nothing in it requires a newer macOS.
-
-Pushes to `main` populate caches that release tags can read. A tag cannot
-reuse another tag's cache. When a release changes the kernel, wait for
-the Linux build on `main` to finish before pushing the tag. A missing or
-evicted cache is safe and triggers a build from source.
-
-- Changes to Linux inputs run the kernel and guest jobs. A kernel cache
-  hit skips the kernel container entirely. Otherwise ccache checks each
-  compilation against the compiler and inputs. Guest packages depend on
-  the resulting kernel and headers, guest sources and Cargo inputs. Cargo
-  can reuse the guest agent's dependency and incremental build directories.
-- `host.yml` builds the Mac host and runs tests when host inputs change.
-  SwiftPM keeps separate build databases for the app and tests, scoped by
-  workspace path, SDK, toolchain, package manifest and embedded plist.
-  On a fresh checkout, only byte-identical inputs at the same path regain
-  their previous timestamps. The native Swift driver supports optimized
-  per-file compilation. Other drivers can rebuild whole modules.
-- The Mac build caches Rust incremental outputs, the installed vendor
-  libraries and separate compiler caches for C/C++, Go and libkrun.
-  Only exact matches can skip a build. On partial matches the build tools
-  check which files need recompiling.
-
-Push builds on `main` do not import the release certificate. Packaging,
-signing and disk image verification run on every release.
-
-To release, set the version in `Cargo.toml`, push, and push a tag:
+Start from a clean, up-to-date `main`. Choose a version higher than the
+workspace version. The example uses 0.5.1. Write the release notes in
+`docs/releases/0.5.1.md` if you want to include them. The next command
+commits and pushes the release.
 
 ```sh
-git tag v0.1.3 && git push origin v0.1.3
+make release VERSION=0.5.1
 ```
 
-The workflow attaches the image to a draft release. Publish the draft
-when the run has passed:
+The `release: 0.5.1` commit includes the workspace version, lockfile and
+any notes. CI checks the subject against the version change. If the push
+fails, push the same commit again. For a transient CI failure, rerun the
+failed jobs.
 
-```sh
-gh release edit v0.1.3 --draft=false --latest
-```
+1. Linux arm64 and macOS 26 build in parallel. Linux checks the kernel,
+   guest packages and boot images. The Mac job runs the Swift tests and
+   stages a self-contained host with its libraries.
+2. Packaging downloads both artifacts from this run. It verifies the
+   host and guest, adds the guest and shaders, signs the app, creates
+   `Underlay.dmg` and verifies the mounted image on macOS 26.
+3. Only after verification does CI tag the tested commit and attach the
+   DMG to a draft. Tags do not trigger another build. Review the draft
+   and publish it with `gh release edit v0.5.1 --draft=false --latest`.
 
-Run by hand (`gh workflow run build.yml`), the workflow leaves the image
-as an artifact of the run and makes no release.
+Ordinary pushes to `main` build and test the affected components.
+Only releases and manual runs create a DMG. Run `gh workflow run build.yml`
+to build and verify an ad hoc DMG without tagging a commit or creating a
+release. Only release commits on `main` use the signing certificate.
 
-If the repository has the secrets `SIGN_P12` (a base64-encoded PKCS #12
-file) and `SIGN_P12_PASSWORD`, the bundle is signed with that
-certificate. macOS ties permissions such as Accessibility to the
-signature, so releases signed with one certificate keep them across
-updates. Without the secrets a branch build is signed ad hoc. A release
-tag in `seg6/underlay` fails if the certificate is missing. The project's
-releases are signed with a self-signed certificate that exists only as
-those secrets. Its public half is `dist/release-signing.pem`:
+The kernel cache covers its recipe, build script and Arch signing key.
+Guest packages depend on the kernel and headers, guest sources and Cargo
+inputs. The Mac job caches SwiftPM app and test builds separately, scoped
+by workspace, SDK, toolchain, manifest and embedded plist. Exact matches
+reuse compiled outputs. Tests still run. On changes, SwiftPM restores
+timestamps for identical inputs, Cargo checks incremental outputs, and
+ccache checks individual compiler invocations. Installed vendor libraries
+require an exact cache match. On a hit, Homebrew still installs the three
+runtime dependencies (`vulkan-loader`, `spirv-tools` and `zstd`). A miss
+also installs the native build tools.
+
+The release needs `SIGN_P12` (a base64-encoded PKCS #12 file) and
+`SIGN_P12_PASSWORD`. The same certificate keeps macOS permissions
+across updates. Its public half is `dist/release-signing.pem`.
 
 ```sh
 python3 dist/verify-bundle.py --release /Applications/Underlay.app
@@ -325,10 +313,15 @@ to `dist/bundle.sh -s`.
 `target/Underlay.dmg` the same way. It requires a clean working tree
 whose `HEAD` matches `origin/main`.
 
-The website in `site/` is deployed to GitHub Pages by
-`.github/workflows/pages.yml` on every push to `main`.
+The [Pages workflow](../.github/workflows/pages.yml) deploys the website
+when a push to `main` changes `site/` or the workflow itself.
 
 ## Tests and checks
+
+Run the workspace and Swift checks on a Mac after building the host.
+The CLI uses macOS APIs. The guest agent builds as a stub on macOS, so
+run `cargo test --locked -p underlay-agent -p underlay-proto` on Linux
+for the agent and protocol tests.
 
 ```sh
 cargo test --workspace --locked
@@ -358,9 +351,8 @@ vmnet interface or changing the Mac's network.
 With cached bases and a matching kernel and kit, use `tests/platform.py`
 with `--check-kit --bridge` to test virtual displays and an isolated
 network. Use `tests/live_shares.py BASE IMAGE KIT` for busy folders,
-permission changes and restarts. See [first-run verification](first-run.md#verification)
-for physical checks. Verify a published build with the release certificate
-as described above.
+permission changes and restarts. See [Releases](#releases) for how to
+verify a published build against the release certificate.
 
 To check an upgrade, boot a disposable clone twice. The test verifies
 the kit version and running agent on each boot, checks that a file
@@ -369,11 +361,30 @@ use the same VMM. Omit `--upgrade-kernel` when the kernels match.
 
 ```sh
 python3 tests/platform.py --distro debian --kit NEW_KIT --kernel NEW_IMAGE \
-  --upgrade-from OLD_KIT --upgrade-kernel OLD_IMAGE --suspend
+    --upgrade-from OLD_KIT --upgrade-kernel OLD_IMAGE --suspend
 ```
 
 `--suspend` holds the upgraded guest suspended past two minutes, resumes
 it, then exercises suspend from Linux itself.
+
+### Manual checks
+
+Use a disposable machine. The app’s `--ui-snapshots DIR` mode renders
+sample library screens without booting Linux. Set
+`UNDERLAY_PREVIEW_APPEARANCE=light` for light mode or
+`UNDERLAY_PREVIEW_SCREENS="small small-new small-retry"` for the smallest
+window. These images only check layout.
+
+| Area | What to check on a Mac |
+|---|---|
+| [Setup](first-run.md) | Try fresh and cached images for each distribution, automatic and manual login, and an imported disk. Interrupt a package transaction and reopen the app. Retry with the same account. Open an app and check DNS and audio. |
+| Permissions | Deny and restore each permission during setup. Check that the form keeps its values and the camera stays off until you share it. |
+| Switching | Omit a modifier, then press ⌃⌥⌘H and release the keys. Check that practice ends and the distribution picker returns on relaunch. Replaying practice must leave a running machine alone. |
+| Library | Use the keyboard and VoiceOver to select and reorder machines. Check long names in a small window. While one machine runs, edit another and check which machine a restart prompt names. |
+| Encryption | Cancel Touch ID and unlock with the passphrase. Forget the saved key, restart and try the passphrase again. Repeat on a duplicate and a separate Mac. |
+| Displays | Connect a 4K 60 Hz display alongside a 120 Hz panel. Mirror, disconnect, reconnect and switch full screen. Check pointer handoff, lid close and reopen, frame rates and idle CPU use. |
+| Devices | Check Bluetooth routing and [USB handoff](peripherals.md#usb-device-handoff-experimental) with two identical adapters. |
+| Networking | On an isolated LAN, select **Bridged via** in **Resources** and restart Linux. Check DHCP, DNS, access to the Mac and router, and localhost isolation. Restart again and verify the Mac retains its address. Repeat with shared networking and any configured socket_vmnet bridge. |
 
 ## Development options
 

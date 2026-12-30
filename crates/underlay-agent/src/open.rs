@@ -16,7 +16,19 @@ use underlay_proto::exec::{OPEN_PORT, Open};
 pub fn main(args: &[String]) -> ! {
     let code = match args {
         [a] if a == "-h" || a == "--help" => {
-            println!("usage: mac-open [URL | PATH]\n       mac-open --app ID [ADDRESS]\n       mac-open --apps\n\nOpens a web address in the Mac's browser, or shows a file or folder\nthat is in a folder shared with the Mac (/mnt/mac) in the Finder.\nWithout an argument, the folder you are in.\n\n--app starts one of the Mac's applications, or brings it to the front,\nand hands it an address in a scheme of its own (spotify:...) if one is\ngiven. --apps lists the applications the Mac lets Linux open: those\nchosen in Underlay's settings, under Sharing.");
+            println!(
+                "usage: mac-open [URL | PATH]
+       mac-open --app ID [ADDRESS]
+       mac-open --apps
+
+Open an HTTP or HTTPS link in your Mac browser, or show a shared file
+or folder in Finder. With no arguments, show the current folder.
+Paths must be inside a Mac folder shared under /mnt/mac.
+
+--apps lists the Mac apps allowed in Underlay → Settings → Integrations.
+--app starts an allowed app or brings it to the front. Use its name or
+bundle ID. You can also pass a URL the app handles, such as spotify:..."
+            );
             0
         }
         [a] if a == "--apps" => match crate::macapps::fetch() {
@@ -42,7 +54,7 @@ pub fn main(args: &[String]) -> ! {
         [] => run("."),
         [a] => run(a),
         _ => {
-            eprintln!("mac-open: one thing at a time");
+            eprintln!("mac-open: give one URL or path. Run mac-open --help for usage.");
             2
         }
     };

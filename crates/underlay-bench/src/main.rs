@@ -19,7 +19,7 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
-    /// Where results go.
+    /// Directory for results.
     #[arg(long, global = true, default_value = "local/results")]
     out: PathBuf,
     #[command(subcommand)]
@@ -28,29 +28,29 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Suite {
-    /// Print the metadata every result carries.
+    /// Print the metadata recorded with each run.
     Meta,
     /// VMM CPU, host wakeups and package power while the guest is idle.
     Idle {
-        /// Seconds to sample; a gate run is 600.
+        /// Sample duration in seconds. Official runs require 600 seconds.
         #[arg(long, default_value_t = 600)]
         duration: u32,
-        /// What is being measured: native, underlay, parallels, utm, try-omarchy…
+        /// Label for the system or build under test, such as native or underlay.
         #[arg(long, default_value = "native")]
         label: String,
         /// The VMM process, by pid or exact name. Leave out for a native baseline.
         #[arg(long)]
         target: Option<String>,
-        /// Also run powermetrics (needs root). Gate runs need it.
+        /// Include powermetrics. Official runs require it. Requires root access or the wrapper.
         #[arg(long)]
         powermetrics: bool,
         /// A native idle result to judge host wakeups against.
         #[arg(long)]
         baseline: Option<PathBuf>,
     },
-    /// Battery drain on battery power, idle or with a light workload.
+    /// Measure battery drain at idle or with a light workload.
     Drain {
-        /// Seconds to run; a gate run is 3600.
+        /// Run duration in seconds. Official runs require 3600 seconds.
         #[arg(long, default_value_t = 3600)]
         duration: u32,
         /// Seconds between battery readings, and between workload runs.
@@ -67,7 +67,7 @@ enum Suite {
     },
     /// Time from starting the app to the guest's login prompt.
     Boot {
-        /// Boots to time; three or more count for a gate.
+        /// Number of boots to time. Official runs require at least three.
         #[arg(long, default_value_t = 3)]
         runs: u32,
         #[arg(long, default_value = "underlay")]
@@ -82,8 +82,7 @@ enum Suite {
         #[arg(long, default_value_t = 120)]
         timeout: u32,
     },
-    /// The guest's graphics on the Mac's GPU: Vulkan, the compositor, and
-    /// vkcube's cadence on screen.
+    /// Check Vulkan and the guest compositor, then measure vkcube frame delivery.
     Gpu {
         /// Command that runs a command line in the guest, e.g.
         /// "ssh -p 2222 root@127.0.0.1"; the guest needs a Hyprland session.
@@ -101,9 +100,9 @@ enum Suite {
         #[arg(long, default_value = "Underlay")]
         app: String,
     },
-    /// Event to screen: posts key presses or pointer motion at the HID level
-    /// with the app in front and works out when the screen showed the
-    /// guest's answer. For keys, focus a terminal in the guest first.
+    /// Measure the time from synthetic keyboard or pointer input to the next
+    /// display refresh showing a response. Bring Linux to the front and focus
+    /// a guest terminal for the keyboard test.
     Latency {
         #[arg(long, value_enum, default_value = "key")]
         kind: latency::Kind,

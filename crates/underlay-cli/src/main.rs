@@ -19,9 +19,10 @@ use underlay_proto::exec::{self, Start, Tty};
 
 const USAGE: &str = "usage: underlay [-u USER] [--] [COMMAND [ARGUMENT...]]
 
-Runs COMMAND in the running Linux machine, or a login shell without one,
-as the machine's first account or USER. From a folder shared with Linux
-the command starts in that folder. The exit status is the command's.";
+Run a command in Linux or omit COMMAND to open a login shell.
+Use -u USER to choose a Linux account. The default is the first account
+on the machine. If your current folder is shared, the command starts
+there. Underlay returns the command's exit status.";
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,7 +46,7 @@ fn main() {
         }
     }
     let Some((conn, socket)) = connect() else {
-        fail("no Linux machine is running (open Underlay first)", 1)
+        fail("no connection to Linux. Start a machine in Underlay and try again.", 1)
     };
     // A terminal that does not say its size is taken for the usual one.
     let tty = (std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
@@ -63,7 +64,7 @@ fn main() {
     };
     let out = Arc::new(Mutex::new(conn.try_clone().unwrap_or_else(|e| fail(&e.to_string(), 1))));
     if exec::write_frame(&mut *out.lock().unwrap(), exec::START, &start.to_bytes()).is_err() {
-        fail("the Linux machine is not answering (still starting?)", 1);
+        fail("Linux didn’t respond. Wait for startup to finish and try again.", 1);
     }
     let raw = tty.as_ref().and_then(|_| Raw::enter());
     if let Some((cols, rows)) = tty.map(|t| (t.cols, t.rows)) {
