@@ -116,11 +116,11 @@ struct IntegrationsTab: View {
             SettingsGroup("Network") {
                 Toggle(isOn: $model.forwardPorts) {
                     Text("Forward Linux ports to localhost")
-                    Text("Applies to ports 1024 and above on the shared network.")
+                    Text("On the shared network, you can reach ports 1024 and above from your Mac.")
                 }
             }
             SettingsGroup("Mac apps") {
-                Toggle("Open Linux links and shared files on the Mac", isOn: $model.openOnMac)
+                Toggle("Open links and reveal shared files on the Mac", isOn: $model.openOnMac)
                 if model.openOnMac {
                     ForEach(model.macApps) { app in
                         HStack {
@@ -144,7 +144,7 @@ struct IntegrationsTab: View {
                 Toggle("Show Linux notifications on the Mac", isOn: $model.noticesOnMac)
                 Toggle(isOn: $model.mediaInLinux) {
                     Text("Control Music and Spotify from Linux")
-                    Text("Share the track title, artist and album with Linux.")
+                    Text("Linux also sees the track title, artist and album.")
                 }
             }
 
@@ -158,7 +158,7 @@ struct TerminalCommandRow: View {
     private var detail: String {
         if let failure = model.commandFailure { return failure }
         switch model.commandStatus {
-        case .available: return "Install the \(Bundled.terminal.link.lastPathComponent) command in /usr/local/bin on this Mac."
+        case .available: return "Add the \(Bundled.terminal.link.lastPathComponent) command to /usr/local/bin on this Mac."
         case .installed: return Bundled.terminal.link.path
         case .occupied: return "Another file already exists at \(Bundled.terminal.link.path)."
         }
@@ -256,7 +256,7 @@ struct KeysTab: View {
                     shortcut.keys
                 } label: {
                     Text(shortcut.title)
-                    if shortcut == .display { Text("Requires multiple displays in full screen.") }
+                    if shortcut == .display { Text("Available in full screen with multiple displays.") }
                 }
             }
         }

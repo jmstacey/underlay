@@ -24,8 +24,8 @@ BREW=$(brew --prefix)
 # release's SDK when one is installed: a newer SDK offers functions (pipe2,
 # for one) that the older system does not have, and a library that found
 # them at build time does not load there.
-export MACOSX_DEPLOYMENT_TARGET=27.0
-sdk=$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX27*.sdk 2>/dev/null | sort -V | tail -1)
+export MACOSX_DEPLOYMENT_TARGET=26.0
+sdk=$(find /Library/Developer/CommandLineTools/SDKs -maxdepth 1 -name "MacOSX26*.sdk" 2>/dev/null | sort -V | tail -1) || sdk=
 [ -z "$sdk" ] || export SDKROOT=$sdk
 
 LIBKRUN_URL=https://github.com/libkrun/libkrun.git

@@ -189,7 +189,11 @@ unsafe extern "C" fn features(data: Handle) -> u64 {
     krun::DISPLAY_FEATURE_BASIC_FRAMEBUFFER
         | krun::DISPLAY_FEATURE_DMABUF_FRAMEBUFFER
         | krun::DISPLAY_FEATURE_CURSOR
-        | if presents { krun::DISPLAY_FEATURE_PRESENT_FENCE } else { 0 }
+        | if presents {
+            krun::DISPLAY_FEATURE_PRESENT_FENCE
+        } else {
+            0
+        }
 }
 
 unsafe extern "C" fn create_context(data: Handle, err: ErrorOut) -> Handle {
@@ -224,7 +228,14 @@ fn status(result: Result<(), i32>) -> u64 {
 
 unsafe extern "C" fn display_info(data: Handle, id: u32, writer: Handle, _: ErrorOut) -> u64 {
     let c = unsafe { context(data) };
-    let mode = c.display.displays.states.lock().unwrap().get(id as usize).map(|p| p.mode);
+    let mode = c
+        .display
+        .displays
+        .states
+        .lock()
+        .unwrap()
+        .get(id as usize)
+        .map(|p| p.mode);
     // SAFETY: writer is valid for this call and must be destroyed even for an invalid id.
     unsafe {
         if let Some(m) = &mode {
@@ -564,27 +575,9 @@ fn cursor_callbacks_validate_pixels_and_hide() {
             ),
             ERROR_TAG | 4
         );
-        assert_eq!(
-            set_cursor(
-                data,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                Bytes::ABSENT,
-                err,
-            ),
-            0
-        );
+        assert_eq!(set_cursor(data, 0, 0, 0, 0, 0, 0, 0, 0, Bytes::ABSENT, err), 0);
         assert_eq!(move_cursor(data, 0, 10, 20, err), 0);
-        assert_eq!(
-            move_cursor(data, MAX_SCANOUTS as u32, 10, 20, err),
-            ERROR_TAG | 3
-        );
+        assert_eq!(move_cursor(data, MAX_SCANOUTS as u32, 10, 20, err), ERROR_TAG | 3);
     }
 }
 

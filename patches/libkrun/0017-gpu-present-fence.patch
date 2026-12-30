@@ -1,18 +1,18 @@
-From 0ae92475d78b5d60c9b2d42d4ab90eec312dba96 Mon Sep 17 00:00:00 2001
+From 9162b8c527b3a99e03e46df1e6909a5ce8284289 Mon Sep 17 00:00:00 2001
 From: Underlay <underlay@localhost>
 Date: Sun, 27 Dec 2026 21:05:55 -0700
 Subject: [PATCH] virtio-gpu: hold flush fences until the display shows frames
 
 Port Underlay patches 0006 by seg6 and 0020 to the v2 display context and GPU worker. Optional present-fence callbacks report pending frames and shown outputs; one descriptor per flush waits for all mirrored outputs and supersedes older held frames. Unfenced or already-complete flushes answer immediately.
 ---
- bindings/libkrun-via-cdylib/ffier-krun.json | 82 +++++++++++++++++-
- include/libkrun.h                           | 27 ++++++
- src/devices/src/virtio/gpu/mod.rs           |  1 +
- src/devices/src/virtio/gpu/presents.rs      | 84 ++++++++++++++++++
- src/devices/src/virtio/gpu/virtio_gpu.rs    | 45 +++++++++-
- src/devices/src/virtio/gpu/worker.rs        | 95 +++++++++++++++++----
- src/display/src/lib.rs                      | 26 ++++++
- 7 files changed, 340 insertions(+), 20 deletions(-)
+ bindings/libkrun-via-cdylib/ffier-krun.json |  82 +++++++++++++++-
+ include/libkrun.h                           |  27 +++++
+ src/devices/src/virtio/gpu/mod.rs           |   1 +
+ src/devices/src/virtio/gpu/presents.rs      |  84 ++++++++++++++++
+ src/devices/src/virtio/gpu/virtio_gpu.rs    |  45 ++++++++-
+ src/devices/src/virtio/gpu/worker.rs        | 103 +++++++++++++++++---
+ src/display/src/lib.rs                      |  26 +++++
+ 7 files changed, 347 insertions(+), 21 deletions(-)
  create mode 100644 src/devices/src/virtio/gpu/presents.rs
 
 diff --git a/bindings/libkrun-via-cdylib/ffier-krun.json b/bindings/libkrun-via-cdylib/ffier-krun.json
@@ -368,7 +368,7 @@ index 345c53a..1212aea 100644
              imports: Default::default(),
          };
 diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
-index 1d1e020..f43ae54 100644
+index 1d1e020..a36f664 100644
 --- a/src/devices/src/virtio/gpu/worker.rs
 +++ b/src/devices/src/virtio/gpu/worker.rs
 @@ -21,6 +21,7 @@ use vm_memory::{GuestAddress, GuestMemoryMmap};
@@ -485,7 +485,7 @@ index 1d1e020..f43ae54 100644
              }
              if control.contains(PollFlags::POLLIN) {
                  if let Err(e) = self.control_evt.read() {
-@@ -449,10 +492,12 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+@@ -449,17 +492,19 @@ impl<F: DisplayBackend + 'static> Worker<F> {
                  let mut gpu_cmd = None;
                  let mut ctrl_hdr = None;
                  let mut len = 0;
@@ -498,6 +498,14 @@ index 1d1e020..f43ae54 100644
                          ctrl_hdr = Some(hdr);
                          gpu_cmd = Some(cmd);
                      }
+                     Err(e) => debug!("descriptor decode error: {e:?}"),
+                 }
+ 
+-                let gpu_response = match resp {
++                let mut gpu_response = match resp {
+                     Ok(gpu_response) => gpu_response,
+                     Err(gpu_response) => {
+                         debug!("{gpu_cmd:?} -> {gpu_response:?}");
 @@ -468,6 +513,11 @@ impl<F: DisplayBackend + 'static> Worker<F> {
                  };
  
@@ -510,7 +518,7 @@ index 1d1e020..f43ae54 100644
  
                  if writer.available_bytes() != 0 {
                      let mut fence_id = 0;
-@@ -483,16 +533,20 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+@@ -483,16 +533,26 @@ impl<F: DisplayBackend + 'static> Worker<F> {
                              ctx_id = ctrl_hdr.ctx_id;
                              ring_idx = ctrl_hdr.ring_idx;
  
@@ -535,13 +543,19 @@ index 1d1e020..f43ae54 100644
 +                                };
 +                                match virtio_gpu.create_fence(fence) {
 +                                    Ok(_) => fence_created = true,
++                                    // Only the global timeline is missing with Venus alone.
++                                    // A failed context fence must reach the guest as an error.
++                                    Err(fence_resp) if flags & VIRTIO_GPU_FLAG_INFO_RING_IDX != 0 => {
++                                        warn!("create_fence {fence_id} -> {fence_resp:?}");
++                                        gpu_response = fence_resp;
++                                    }
 +                                    Err(fence_resp) => {
 +                                        debug!("create_fence {fence_id} -> {fence_resp:?}");
 +                                    }
                                  }
                              }
                          }
-@@ -505,7 +559,9 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+@@ -505,7 +565,9 @@ impl<F: DisplayBackend + 'static> Worker<F> {
                          Err(e) => debug!("ctrl queue response encode error: {e:?}"),
                      }
  
@@ -552,7 +566,7 @@ index 1d1e020..f43ae54 100644
                          let ring = match flags & VIRTIO_GPU_FLAG_INFO_RING_IDX {
                              0 => VirtioGpuRing::Global,
                              _ => VirtioGpuRing::ContextSpecific { ctx_id, ring_idx },
-@@ -524,6 +580,15 @@ impl<F: DisplayBackend + 'static> Worker<F> {
+@@ -524,6 +586,15 @@ impl<F: DisplayBackend + 'static> Worker<F> {
                      }
                  }
  
@@ -612,6 +626,3 @@ index 66fba25..40d07ba 100644
  }
  
  /// The device moves the backend to the thread that drives its context.
--- 
-2.98.0
-

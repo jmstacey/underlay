@@ -2,17 +2,18 @@
 # Assemble and sign Underlay.app. Supply the kernel, both initramfs images and packages
 # together for a standalone app. Without them the app runs with arguments.
 #   dist/bundle.sh [-k Image -b builder.img -u unlock.img -p packages-dir]
-#                  [-d] [-s shaders-dir] [-o target/Underlay.app]
+#                  [-d] [-H Host.app] [-s shaders-dir] [-o target/Underlay.app]
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 prefix=$root/target/vendor/prefix
-kernel= builder= unlock= packages= shaders= app=
+host='' kernel='' builder='' unlock='' packages='' shaders='' app=''
 name=Underlay
 identifier=io.github.seg6.underlay
 verify=(python3 "$root/dist/verify-bundle.py")
-while getopts dk:b:u:p:s:o: o; do
+while getopts dH:k:b:u:p:s:o: o; do
     case $o in
         d) name=underlay-dev; identifier=io.github.seg6.underlay.dev; verify+=(--dev) ;;
+        H) host=$OPTARG ;;
         k) kernel=$OPTARG ;; b) builder=$OPTARG ;; u) unlock=$OPTARG ;; p) packages=$OPTARG ;; s) shaders=$OPTARG ;; o) app=$OPTARG ;; *) exit 2 ;; esac
 done
 app=${app:-$root/target/$name.app}
@@ -26,8 +27,15 @@ if [ -n "$kernel$builder$unlock$packages" ]; then
         { echo "-k, -b, -u and -p go together" >&2; exit 2; }
 fi
 
-rm -rf "$app"
 c=$app/Contents
+# CI can finish the exact host assembled and checked on the build runner.
+if [ -n "$host" ]; then
+    [[ -n "$kernel" && "$name" == Underlay && "$host" != "$app" ]] || exit 2
+    "${verify[@]}" --host-only "$host"
+    rm -rf "$app"
+    ditto "$host" "$app"
+else
+rm -rf "$app"
 mkdir -p "$c/MacOS" "$c/Helpers" "$c/Frameworks" "$c/Resources/vulkan"
 
 cp "$root/host/.build/release/underlay-usb" "$c/Helpers/"
@@ -47,12 +55,12 @@ cat > "$c/Info.plist" <<EOF
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${version:-0.0.0}</string>
     <key>CFBundleVersion</key><string>${version:-0.0.0}</string>
-    <key>LSMinimumSystemVersion</key><string>27.0</string>
+    <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSAppleEventsUsageDescription</key><string>Allow Linux to play, pause and skip tracks in this app.</string>
-    <key>NSMicrophoneUsageDescription</key><string>Linux apps that record sound get the microphone while they record.</string>
-    <key>NSCameraUsageDescription</key><string>Allow Linux apps in this machine to use the Mac’s built-in camera while they capture video.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Underlay lets you play, pause and skip tracks in this app from Linux.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Linux apps on any of your machines can use the Mac’s microphone to record audio.</string>
+    <key>NSCameraUsageDescription</key><string>Linux apps can use the built-in camera on machines where you turn on camera sharing.</string>
 </dict>
 </plist>
 EOF
@@ -140,11 +148,11 @@ subprocess.run(["install_name_tool", "-add_rpath", "@executable_path/../Framewor
 for base in names.values():
     p = os.path.join(fw, base)
     subprocess.run(["install_name_tool", "-add_rpath", "@loader_path", p], capture_output=True)
-# The app runs on macOS 27, whatever this Mac runs. A library from Homebrew
+# The app runs on macOS 26, whatever this Mac runs. A library from Homebrew
 # is marked for the system it was bottled on; none of them asks more of the
-# system than 27 has, which is checked below, so the mark is lowered.
+# system than 26 has, which is checked below, so the mark is lowered.
 import glob, re
-OLDEST = "27.0"
+OLDEST = "26.0"
 def minos(path):
     out = subprocess.run(["otool", "-l", path], capture_output=True, text=True).stdout
     m = re.search(r"LC_BUILD_VERSION.*?minos (\S+).*?sdk (\S+)", out, re.S)
@@ -154,13 +162,16 @@ def newer(v):
 for base in names.values():
     p = os.path.join(fw, base)
     lo, sdk = minos(p)
+    # libkrun is built from source. Never disguise a newer deployment target.
+    if base == "libkrun.2.dylib" and (not lo or newer(lo)):
+        sys.exit(f"{base} requires macOS {lo or 'unknown'}, rebuild for {OLDEST}")
     if lo and newer(lo):
         subprocess.run(["vtool", "-set-build-version", "macos", OLDEST, sdk, "-replace", "-output", p, p],
                        check=True, capture_output=True)
-# Every function taken from the system has to be one macOS 27 has. With that
+# Every function taken from the system has to be one macOS 26 has. With that
 # release's SDK installed this is checked against it: built on a newer
 # system, a library can find a newer function (pipe2) and then not load.
-sdks = sorted(glob.glob("/Library/Developer/CommandLineTools/SDKs/MacOSX27*.sdk"))
+sdks = sorted(glob.glob("/Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk"))
 if not sdks:
     xc = subprocess.run(["xcrun", "--sdk", "macosx", "--show-sdk-path"], capture_output=True, text=True).stdout.strip()
     ver = subprocess.run(["xcrun", "--sdk", "macosx", "--show-sdk-version"], capture_output=True, text=True).stdout.strip()
@@ -185,7 +196,7 @@ if sdks:
     if bad:
         sys.exit("not in macOS " + OLDEST + ": " + ", ".join(bad))
 else:
-    print("no macOS 27 SDK here: what the libraries ask of the system is not checked")
+    print("no macOS 26 SDK here: what the libraries ask of the system is not checked")
 print("libraries:", " ".join(sorted(names.values())))
 EOF
 
@@ -200,6 +211,8 @@ cat > "$c/Resources/vulkan/kosmickrisp_icd.json" <<EOF
     }
 }
 EOF
+
+fi
 
 if [ -n "$kernel$builder$unlock$packages" ]; then
     echo "image builder from $kernel and $builder"
@@ -227,7 +240,8 @@ if [ -n "$shaders" ]; then
     cp "$shaders"/*.metal "$c/Resources/shaders/"
     # The pipelines made of them, where the log has any.
     find "$shaders" -maxdepth 1 -name '*.pipeline' -exec cp {} "$c/Resources/shaders/" \;
-    echo "$(ls "$c/Resources/shaders" | grep -c 'metal$') shaders to compile at start"
+    metal=("$c/Resources/shaders/"*.metal)
+    echo "${#metal[@]} shaders to compile at start"
 fi
 
 # Signed ad hoc unless SIGN_IDENTITY names a certificate (its SHA-1, or its

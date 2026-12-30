@@ -262,7 +262,7 @@ enum ImageBuild {
             guard gvproxy.isRunning else { break }
             usleep(20_000)
         }
-        guard gvproxy.isRunning, fm.fileExists(atPath: sock.path) else { throw failure("The installer's network could not be started.") }
+        guard gvproxy.isRunning, fm.fileExists(atPath: sock.path) else { throw failure("Couldn’t start networking for the installer.") }
 
         fm.createFile(atPath: dst.path, contents: nil)
         let h = try FileHandle(forWritingTo: dst)
@@ -330,7 +330,7 @@ enum ImageBuild {
             let own = (try? String(contentsOf: errors, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let how = vm.terminationReason == .uncaughtSignal
                 ? "underlayd was stopped by signal \(vm.terminationStatus)"
-                : "underlayd left with status \(vm.terminationStatus)"
+                : "underlayd exited with status \(vm.terminationStatus)"
             let note = "\n--- \(how)\n\(own)\n"
             if let h = try? FileHandle(forWritingTo: console) {
                 h.seekToEndOfFile()
@@ -343,7 +343,7 @@ enum ImageBuild {
             throw failure("The installer stopped unexpectedly (\(last ?? how)).")
         }
         guard let found = Found(share.appendingPathComponent("machine.conf")) else {
-            throw failure("The installer didn't report how the system starts.")
+            throw failure("The installer didn’t provide the startup settings for this disk.")
         }
         return found
     }

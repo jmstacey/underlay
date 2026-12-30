@@ -42,6 +42,7 @@ def verify(app, host_only, release, dev=False):
         subprocess.run([*check, library], check=True)
 
     info = plistlib.loads((contents / "Info.plist").read_bytes())
+    require(info.get("LSMinimumSystemVersion") == "26.0", "expected macOS 26.0 deployment target")
     identifier = "io.github.seg6.underlay.dev" if dev else "io.github.seg6.underlay"
     if dev:
         require(info["CFBundleName"] == "underlay-dev", "wrong development app name")
