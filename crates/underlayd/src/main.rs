@@ -32,23 +32,22 @@ enum Pace {
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
-    /// Guest kernel, a raw arm64 Image, booted directly.
+    /// Boot this raw ARM64 Linux kernel image directly.
     #[arg(long)]
     kernel: PathBuf,
     #[arg(long)]
     initrd: Option<PathBuf>,
-    /// Kernel command line, with --kernel.
+    /// Command line to pass to the guest kernel.
     #[arg(long, default_value = "console=hvc0 root=/dev/vda rw rootwait")]
     cmdline: String,
     /// Root disk image.
     #[arg(long)]
     disk: PathBuf,
-    /// Another disk, after the root disk (/dev/vdb onwards):
-    /// NAME=FORMAT:PATH, FORMAT raw or qcow2. NAME is the device's serial,
-    /// so the guest has it at /dev/disk/by-id/virtio-NAME.
+    /// Attach a raw or qcow2 disk. Linux assigns /dev/vdb and up in order.
+    /// Use /dev/disk/by-id/virtio-NAME for a stable path.
     #[arg(long = "data-disk", value_name = "NAME=FORMAT:PATH")]
     data_disks: Vec<DataDisk>,
-    /// Another disk the guest cannot write: NAME=FORMAT:PATH.
+    /// Attach a read-only raw or qcow2 disk.
     #[arg(long = "data-disk-ro", value_name = "NAME=FORMAT:PATH")]
     data_disks_ro: Vec<DataDisk>,
     #[arg(long, default_value_t = 6)]
@@ -59,18 +58,15 @@ struct Args {
     /// Use libkrun’s default page reporting for diagnostic comparisons.
     #[arg(long)]
     no_reclaim_memory: bool,
-    /// Expose EL2 to Linux for KVM on supported Apple Silicon.
+    /// Expose EL2 to Linux for KVM on supported Apple silicon Macs.
     #[arg(long)]
     nested: bool,
-    /// Displays, as WIDTHxHEIGHT[@HZ][/WIDTHxHEIGHT mm][,off], one scanout
-    /// each in order. The app turns them on and off as screens come and go;
-    /// ",off" starts one disconnected. The size in millimetres goes into
-    /// the display's EDID, from which the guest's desktops choose a scale.
+    /// Add a display as WIDTHxHEIGHT[@HZ][/WIDTHxHEIGHT][,off].
+    /// The first pair is in pixels. The optional second pair gives the physical
+    /// size in millimeters for EDID scaling. Append ,off to start disconnected.
     #[arg(long = "display", default_value = "2560x1440@120")]
     displays: Vec<DisplayMode>,
-    /// Gives the guest a multitouch touchpad of this surface, WIDTHxHEIGHT
-    /// in hundredths of a millimetre, which the app feeds the Mac's
-    /// trackpad to.
+    /// Set the virtual trackpad size to WIDTHxHEIGHT in hundredths of a millimeter.
     #[arg(long, value_parser = parse_size)]
     touchpad: Option<(i32, i32)>,
     /// Network through a vfkit-style unixgram socket (gvproxy -listen-vfkit).
@@ -79,49 +75,44 @@ struct Args {
     /// Use an existing socket_vmnet bridge in place of gvproxy.
     #[arg(long, conflicts_with_all = ["net", "forward"])]
     bridge_socket: Option<PathBuf>,
-    /// Where KosmicKrisp logs the shaders it compiles; compiled again at
-    /// start so Metal's cache has them before the guest asks (shaders.rs).
+    /// Log shaders compiled by KosmicKrisp. Underlay recompiles them at startup
+    /// to warm the Metal cache.
     #[arg(long)]
     shader_log: Option<PathBuf>,
-    /// More shader sources to compile at start, as the log holds them.
+    /// Load additional shader sources at startup in the same format as the shader log.
     #[arg(long = "shader-seed")]
     shader_seeds: Vec<PathBuf>,
     /// Enable live folder changes on the authenticated app control channel.
     #[arg(long, requires = "control")]
     live_shares: bool,
-    /// Shares a host directory as virtiofs: TAG=PATH.
+    /// Share a Mac folder with Linux over virtiofs using TAG=PATH.
     #[arg(long = "share")]
     shares: Vec<String>,
-    /// The user and group every file in a shared folder belongs to in the
-    /// guest: UID:GID.
+    /// Set the Linux owner and group for all shared files.
     #[arg(long, value_name = "UID:GID", default_value = "1000:1000", value_parser = parse_owner)]
     share_owner: (u32, u32),
-    /// Shares a host directory as virtiofs that the guest cannot write:
-    /// TAG=PATH. The app shares its package repository this way.
+    /// Share a Mac folder read-only over virtiofs using TAG=PATH.
     #[arg(long = "share-ro")]
     shares_ro: Vec<String>,
-    /// gvproxy's API socket (its -listen): the Mac's localhost is then
-    /// forwarded to every port something in the guest listens on.
+    /// Connect to the gvproxy API socket (-listen) to forward eligible Linux
+    /// ports to localhost on the Mac.
     #[arg(long)]
     forward: Option<PathBuf>,
-    /// A socket to make, whose connections reach the guest's agent: the
-    /// `underlay` command runs commands in the guest through it. The
-    /// shared folders are listed beside it, in PATH.shares, for that
-    /// command to place itself.
+    /// Create the socket used by the underlay command. A companion PATH.shares
+    /// file maps shared working directories to Linux paths.
     #[arg(long)]
     exec: Option<PathBuf>,
     /// Local socket for explicit USB device offers to the guest.
     #[arg(long)]
     usb: Option<PathBuf>,
-    /// Private, unique per boot. No stream until the user grants access.
+    /// Use a private camera socket for this boot. Streaming requires permission.
     #[arg(long)]
     webcam: Option<PathBuf>,
-    /// Lets the guest have the Mac open a web address, or show a shared
-    /// file in the Finder (`mac-open` there).
+    /// Allow mac-open to open web links and show shared files in Finder.
     #[arg(long)]
     host_open: bool,
-    /// A folder listing the Mac's applications the guest may open or bring
-    /// to the front (`mac-open --app`): `apps.tsv` and an icon for each.
+    /// Read the Mac apps allowed for mac-open --app from this directory.
+    /// It contains apps.tsv and an icon for each app.
     #[arg(long, value_name = "DIR")]
     mac_apps: Option<PathBuf>,
     /// Provision just this LUKS volume in the isolated installer. Read
@@ -131,15 +122,14 @@ struct Args {
     /// Let the app answer early boot requests only for this LUKS volume.
     #[arg(long, requires = "initrd", conflicts_with_all = ["disk_key_file", "disk_pass_file"])]
     unlock_volume: Option<String>,
-    /// A file holding the key of the guest's encrypted disk, for its
-    /// initramfs, in place of asking the app (and so the keychain).
+    /// Read the disk key from this file instead of asking the Mac app.
     #[arg(long, value_name = "FILE")]
     disk_key_file: Option<PathBuf>,
-    /// A file holding the passphrase of the guest's encrypted disk: tried
-    /// after the key, and given with it when the disk is first encrypted.
+    /// Read the disk passphrase from this file. Unlock tries the key first.
+    /// Initial encryption uses both the key and passphrase.
     #[arg(long, value_name = "FILE")]
     disk_pass_file: Option<PathBuf>,
-    /// Where the guest console goes.
+    /// Write guest console output to this path.
     #[arg(long)]
     console: Option<PathBuf>,
     /// The app's control socket.
@@ -154,9 +144,8 @@ struct Args {
     /// libkrun log level, 0 (off) to 5 (trace).
     #[arg(long, default_value_t = 2)]
     krun_log: u32,
-    /// What paces the guest's frames: the Mac's display, through the app
-    /// (needs a guest booted with virtio_gpu.host_vblank=1), or the guest's
-    /// own vblank timer.
+    /// Pace frames with the Mac display or the guest vblank timer. Host pacing
+    /// requires the Mac app and virtio_gpu.host_vblank=1 in the guest.
     #[arg(long, value_enum, default_value_t = Pace::Host)]
     pace: Pace,
 }

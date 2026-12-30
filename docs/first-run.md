@@ -1,21 +1,23 @@
-# First-run architecture review
+# First boot and setup recovery
 
-A new machine should lead to a usable desktop, a login prompt or a
-console, according to the choices made in the library. If setup stops,
-the library should say where it stopped and offer a way forward that
-preserves the machine.
+Underlay marks setup complete when Linux reaches a desktop, a login
+screen or a console.
+If installation stops, open Linux to check the console. **Restart and
+Retry** keeps the account and disk and retries the desktop installation.
 
-## What happens today
+For a walkthrough, see [Installation](../README.md#installation).
+
+## Setup stages
 
 | Stage | Owner | Evidence and recovery |
 | --- | --- | --- |
-| macOS access | `PermissionsTab`, `LibraryModel` | Only missing Accessibility access shows a shortcut warning. Camera and microphone access are optional. |
+| macOS access | `PermissionsTab`, `LibraryModel` | All three permissions are optional. Missing Accessibility access triggers a warning about system shortcuts. |
 | Practice switching | `ShortcutPractice`, `LibraryModel` | On first run with an empty library, practice ⌃⌥⌘H. Release the modifiers to continue automatically. Completion is saved per macOS user. Existing libraries can replay the exercise in Settings → Shortcuts. |
 | Choose Linux | `Onboarding.swift`, `LibraryModel.Draft` | First run and New Machine use one picker. The distribution determines available desktops. An import keeps its accounts. |
 | Prepare disk | `Bundled.prepareDisk`, `ImageBuild` | The builder reports progress. Disk errors offer the build log and a retry. Cancellation waits for the worker before discarding the new machine. |
 | Terminal command (optional) | `SetupPage`, `TerminalCommand` | During setup of the first machine, offer to link `underlay` in `/usr/local/bin` if the path is free. Linux setup continues independently. Cancelling the Mac authorization leaves the command available in Settings → General. |
 | Encrypt disk (optional) | `DiskCreation`, `ImageBuild.provision` | New installs only. Confirm a recovery passphrase and optionally save a key for Touch ID. Verify the encrypted copy before creating the account. |
-| Create account | `account.rs`, `firstboot` | The service either consumes the account or prompts on tty1. The Mac stores the pending login preference without saving the password. |
+| Create account | `account.rs`, `firstboot` | The service creates the account from the supplied details or prompts on tty1. The Mac stores the pending login preference without saving the password. |
 | Install desktop | `setup-desktop` | Package and configuration failures leave a pending desktop. Restart and Retry reboots that machine and reuses the existing account. Save any open work first. |
 | Start session | `FirstBoot.swift` | Automatic login requires a Wayland socket and the corresponding desktop process under the same UID. Manual GNOME and Arch Plasma require a working graphical greeter or an active desktop. Other manual Plasma installs, Hyprland and console installs use tty1. |
 | Hand over | `LibraryModel.setupDone`, `desk.rs` | Clear the pending preference, request fresh Mesa information and show the running machine. |
@@ -27,10 +29,9 @@ shuts it down and keeps the disk. If the account never reached Linux, the
 console prompts for it on the next boot. **Restart and Retry** continues
 an interrupted desktop install with the existing account.
 
-While the setup page is visible the library refreshes its console preview
-once per second. Click the preview or **Open Linux** to use the interactive guest. An imported
-machine goes straight to its own console or session without waiting for
-Underlay's desktop installer.
+During setup, the library refreshes the console preview once per second.
+Click the preview or **Open Linux** to interact with Linux. Imported
+machines skip the desktop installer and start their own session or console.
 
 The Mac sends a `setup-v1` bridge request every three seconds with a
 fresh request ID, desktop and login mode. Each reply belongs to one
@@ -55,7 +56,10 @@ A failed desktop install leaves root-only output in
 with the retry action. The next attempt replaces this file, and a
 successful install removes it. No account creation output is captured.
 
-## Recommended rewrites in order
+## Proposed changes
+
+These changes address three remaining failure cases. They describe future
+work, separate from the setup flow above.
 
 1. **Report the first desktop frame from the guest.** Correlating a
    compositor’s start time with frame delivery still allows a final
@@ -79,8 +83,8 @@ successful install removes it. No account creation output is captured.
 
 ## Verification
 
-Run `swift test --package-path host`, `bash guest/tests/firstboot.sh`
-and `cargo test --workspace --locked`. The app's `--ui-snapshots DIR`
+Run `swift test --package-path host` on the Mac, `bash guest/tests/firstboot.sh`
+for the setup script and `cargo test --locked -p underlay-agent` on Linux. The app's `--ui-snapshots DIR`
 mode renders staged library states without starting a guest. Those images
 exercise layout only. Set `UNDERLAY_PREVIEW_APPEARANCE=light` to check
 light mode or `UNDERLAY_PREVIEW_SCREENS="small small-new small-retry"`
@@ -97,8 +101,8 @@ the user's machines.
 
 Also verify the following on the release build.
 
-- Deny each grant separately, then restore it in System Settings. Revoke
-  one during setup. Confirm the form survives, provisioning can continue
+- Deny each permission separately, then restore it in System Settings.
+  Revoke one during setup. Confirm the form keeps its values, setup can continue
   and existing machines remain accessible. Check that the camera stays
   off until you enable sharing for that machine.
 - Try the switch shortcut with a missing modifier, then with all three.

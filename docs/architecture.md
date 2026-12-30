@@ -1,8 +1,9 @@
 # Architecture
 
-This document describes how Underlay is put together: the processes
-involved, where their code lives, and how each subsystem works. The
-reasons behind the larger choices are in [design.md](design.md).
+The Mac app owns the windows and input. A separate process, `underlayd`,
+runs Linux. Inside Linux, `underlay-agent` connects the desktop to Mac
+services such as Touch ID and the clipboard. See [Design decisions](design.md)
+for the tradeoffs behind this split.
 
 ## Contents
 
@@ -22,13 +23,13 @@ reasons behind the larger choices are in [design.md](design.md).
 
 ## Overview
 
-Underlay consists of three parts.
+The diagram shows a Wayland session on the default shared network.
 
 | Component | Language | Role |
 |---|---|---|
 | The app | Swift | Owns the windows, captures input, reads the Mac's hardware state and presents the settings and first-run interface. |
 | `underlayd` | Rust | The virtual machine monitor. It links libkrun, exposes each host resource as a virtio device and relays messages between the app and the guest. |
-| The guest | Linux | Stock Arch Linux ARM with a patched kernel, a settings package and `underlay-agent`, a small daemon that handles what no virtio device covers. |
+| The guest | Linux | The selected distribution, running Underlay’s kernel, matching modules and guest services. |
 
 ```mermaid
 flowchart LR
@@ -37,7 +38,7 @@ flowchart LR
         vmm["underlayd<br/>libkrun, virglrenderer, KosmicKrisp"]
         net["gvproxy<br/>user-mode networking"]
     end
-    subgraph Guest["Arch Linux ARM guest"]
+    subgraph Guest["Linux guest"]
         kernel["linux-underlay<br/>virtio drivers"]
         agent["underlay-agent"]
         desktop["Wayland desktop"]
@@ -50,7 +51,7 @@ flowchart LR
     desktop --> kernel
 ```
 
-The app starts `underlayd` and `gvproxy` as child processes. It talks to
+The app starts `underlayd` and, for shared networking, `gvproxy`. It talks to
 `underlayd` over a Unix control socket and receives frames from it as
 IOSurfaces over a Mach service. `underlayd` talks to the guest through
 virtio devices and, for everything else, through vsock connections to
@@ -83,9 +84,10 @@ top-level directory.
 
 ## The guest
 
-Underlay builds Arch Linux ARM from its signed tarball and Fedora,
-Ubuntu and Debian from their cloud images. A user can also import a copy
-of an arm64 Linux disk. Each distribution manages its user packages.
+Underlay installs Arch Linux ARM from a signed archive. Fedora, Ubuntu
+and Debian start from their own cloud images. Users can also import a
+copy of an ARM64 Linux disk. Each distribution keeps its package manager
+and repositories. See [image verification](security.md#what-the-host-gives-the-guest).
 
 ### Boot
 
@@ -248,10 +250,10 @@ frames.
 
 ### Keyboard
 
-Every key event is delivered to the guest, including Command-Q. With the
-Accessibility permission, an event tap also captures system shortcuts
-such as Command-Tab, Command-Space and Mission Control, and delivers them
-to the guest. Without the permission, macOS keeps those shortcuts.
+When a Linux window has focus, Underlay sends keystrokes to Linux,
+including ⌘Q. With Accessibility access, a macOS event tap also sends
+system shortcuts such as ⌘Tab, ⌘Space and Mission Control. Without
+that access, macOS handles those shortcuts.
 
 Media keys are sent as the XF86 keys a Linux laptop's keyboard produces.
 Brightness and keyboard backlight keys remain with macOS.
@@ -409,8 +411,9 @@ can take up to one second to appear in Linux.
 
 ## Host and guest integration
 
-**Settings → Integrations** controls these features for all machines. [security.md](security.md) lists what the host accepts
-from the guest for each of them.
+Most of these controls are in **Settings → Integrations** and apply to
+all machines. Touch ID is in **Settings → Permissions**.
+[Security](security.md) describes which requests the host accepts from Linux.
 
 ### Port forwarding
 
@@ -478,14 +481,14 @@ open something on the Mac.
 | Invocation | Result |
 |---|---|
 | `mac-open https://example.org` | Opens the URL in the Mac's default browser |
-| `mac-open PATH` | Reveals a file or folder of a shared folder in the Finder |
+| `mac-open PATH` | Selects a shared file or folder in Finder. Omit PATH to select the current shared folder. |
 | `mac-open --app ID` | Opens a Mac application from the allowed list |
 | `mac-open --apps` | Prints the allowed applications |
 
 ### Mac applications in the Linux launcher
 
-The settings hold a list of Mac applications that Linux is allowed to
-open. The agent writes a desktop entry for each into
+In **Settings → Integrations**, the user chooses which Mac apps Linux
+can open. The agent writes a desktop entry for each app in
 `/usr/local/share/applications`, so every desktop's launcher lists them.
 Each entry runs `mac-open --app ID` and is registered as the handler for
 the application's own URL schemes.
@@ -511,11 +514,11 @@ agent runs a helper as the user of each graphical session.
 
 ### Clipboard
 
-The Mac's pasteboard and the guest's Wayland selection are synchronised
-when the user switches sides. The Mac's contents are sent to the guest
-when the app comes to the front, and the guest's most recent copy is
-placed on the pasteboard when the app goes to the back. Text and PNG
-images are supported, up to 32 MiB.
+When Linux comes to the front, Underlay copies the Mac clipboard into
+the Wayland session. When Linux goes to the background, Underlay puts
+the latest Linux copy on the Mac clipboard. Each direction has its own
+switch in **Settings → Integrations**. Copies can contain text or PNG
+images up to 32 MiB.
 
 In the guest, the helper uses the data-control protocol (the `ext` or
 `wlr` variant). Compositors that implement it, including Hyprland, sway,
@@ -643,30 +646,31 @@ have nesting disabled in Resources.
 
 ### Building the disk
 
-The app bundle contains an image builder: a kernel and an initramfs that
-run `guest/image/build-image.sh` in a temporary VM. On the first run, the
-builder:
+The app runs its image builder in a temporary VM using a bundled kernel
+and initramfs. For Arch Linux ARM, `guest/image/build-image.sh` runs
+the following steps.
 
-1. formats the empty disk as ext4
-2. downloads the current Arch Linux ARM tarball and verifies its
-   signature against the key in `guest/image/archlinuxarm.asc`
-3. removes the distribution kernel and installs the guest kit
-4. writes `machine.conf` with the whole-disk root arguments
+1. Format the empty disk as ext4.
+2. Download the Arch Linux ARM archive and verify its signature with
+   `guest/image/archlinuxarm.asc`.
+3. Remove the distribution kernel and install the guest kit.
+4. Save the kernel arguments for the whole-disk root in `machine.conf`.
 
-For another distribution the builder runs `guest/image/import-image.sh`
-instead, which:
+For Fedora, Ubuntu and Debian, `guest/image/import-image.sh` handles
+the cloud image.
 
-1. downloads the distribution's cloud image and its checksum file
-2. verifies the checksum file's signature against the keys in
-   `guest/image/keys` (Fedora and Ubuntu sign theirs; Debian's is
-   unsigned and is trusted to HTTPS), and the image against the checksum
-3. writes the image to the disk with `qemu-img`
-4. finds the root file system, installs the guest kit into it, removes
-   the distribution's kernels and cloud-init's first-boot work
-5. relabels the files it wrote where the system uses SELinux
-6. writes `machine.conf`: the system's name and the kernel arguments
+1. Download the image and its checksums over HTTPS.
+2. Verify the Fedora or Ubuntu checksum signature with the corresponding
+   key in `guest/image/keys`. Debian publishes unsigned checksums. Compare
+   the image with the checksum on all three distributions.
+3. Write the image with `qemu-img`.
+4. Find the root filesystem, install the guest kit, remove distribution
+   kernels and disable cloud-init.
+5. Apply SELinux labels where needed.
+6. Save the system name and kernel arguments in `machine.conf`.
 
-A disk image of the user's goes through steps 3 to 6.
+For a user-supplied disk the builder skips the download and checksum
+checks. It prepares a copy and requires a systemd installation.
 
 The builder keeps a base image per distribution and clones it for each
 new machine. After a month it tries to refresh the image. A cached
@@ -674,10 +678,11 @@ base saves the image download. Installing desktop packages still needs a network
 
 ### First-run window
 
-The library warns about missing Accessibility access for shortcuts. Camera
-and microphone grants are optional. No grant blocks creation, import or duplication. Each grant requires
-a user action.
-Camera sharing is off by default. Each machine has a separate switch in Sharing.
+On the first launch with an empty library, the user practices ⌃⌥⌘H.
+The library flags missing Accessibility access for shortcuts. The user
+can create, import and duplicate machines without granting any macOS
+permissions. Camera sharing starts off for each machine, even when
+macOS has already granted camera access.
 
 The user selects a distribution, desktop or console, account, login mode
 and disk protection. Once Linux starts, the library shows its console
@@ -737,12 +742,11 @@ open clone over disk.img. The VM keeps writing the same inode. A per-machine
 journal records that inode before launch so recovery can tell whether a
 crash occurred before or after publication.
 
-A failed trial is kept as an unfinished snapshot. The health check allows
-120 one-second ticks, pausing during disk key prompts. The app requests
+A failed trial is kept as an unfinished snapshot. The health check runs for up to 120 seconds.
+The timer pauses while the app asks for the disk key. The app requests
 shutdown before falling back. When a working platform is known it pins it
 and boots the unchanged original. On a first migration there is no archived
-prior platform. Keep the old app available. The original disk can be reopened
-there. EFI machines without direct boot metadata remain unsupported.
+prior platform.
 
 With Linux off, **Snapshots → Next boot** selects automatic updates,
 the current platform, or the previous platform. Platform rollback keeps

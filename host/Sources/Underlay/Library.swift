@@ -90,7 +90,7 @@ final class LibraryModel: ObservableObject {
             if image != nil { return nil }
             if let why = FirstAccount.nameProblem(name) { return why }
             if password.isEmpty { return "" }
-            if password.utf8.count > 1024 { return "Use a shorter password (up to 1,024 bytes)." }
+            if password.utf8.count > 1024 { return "Use a password of 1,024 bytes or fewer." }
             if password.contains("\0") { return "The password contains an unsupported character." }
             if password.contains(where: \.isNewline) { return "Remove the line break from the password." }
             if password != again { return again.isEmpty ? "" : "The passwords don’t match." }
@@ -173,8 +173,8 @@ final class LibraryModel: ObservableObject {
         var subtitle: String {
             switch self {
             case .general: "Startup and behavior on this Mac"
-            case .permissions: "Access for Underlay and all machines"
-            case .integrations: "Connections between macOS and all Linux machines"
+            case .permissions: "Mac permissions and Touch ID in Linux"
+            case .integrations: "Clipboard, networking, Mac apps and media"
             case .displays: "Applies to machines without a custom layout"
             case .shortcuts: "Hold ⌃⌥⌘ in Linux to see these shortcuts"
             }
@@ -476,7 +476,7 @@ final class LibraryModel: ObservableObject {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Use"
-        panel.message = "Choose a raw or qcow2 disk image of an arm64 Linux system. Underlay makes a copy and leaves the original unchanged."
+        panel.message = "Choose a raw or qcow2 disk image from an ARM64 Linux system you trust. Underlay works on a copy."
         let use = { [weak self] (r: NSApplication.ModalResponse) in
             guard r == .OK, let url = panel.url else { return }
             self?.new(image: url)
@@ -642,9 +642,9 @@ final class LibraryModel: ObservableObject {
         guard let m = chosen, guest != m.id, setup?.machine != m.id else { return }
         let own = m.attachedDisks.filter { m.ownFile($0.url) != nil }.count
         let kept = m.attachedDisks.count - own
-        var text = "This permanently deletes the disk (\(Config.gigabytes(m.diskUsedBytes))) and all snapshots."
-        if own > 0 { text += own == 1 ? " The additional disk made for it is deleted too." : " The \(own) additional disks made for it are deleted too." }
-        if kept > 0 { text += kept == 1 ? " The disk image attached from elsewhere is kept." : " The \(kept) disk images attached from elsewhere are kept." }
+        var text = "This permanently deletes the system disk (\(Config.gigabytes(m.diskUsedBytes))) and all snapshots."
+        if own > 0 { text += own == 1 ? " This also deletes the additional disk created for this machine." : " The \(own) additional disks created for this machine will also be deleted." }
+        if kept > 0 { text += kept == 1 ? " The disk image you attached separately will be kept." : " The \(kept) disk images you attached separately will be kept." }
         guard Ask.text("Delete \(m.name)?", text, button: "Delete", destructive: true) != nil else { return }
         do { try Machines.delete(m.id) } catch { Ask.failed("Couldn’t delete \(m.name)", error); return }
         if current == m.id { current = nil; settings = nil }
@@ -654,14 +654,14 @@ final class LibraryModel: ObservableObject {
     }
 
     func takeSnapshot() {
-        guard let m = chosen, let name = Ask.text("Take a snapshot of \(m.name)", "Name this copy of the disk.",
+        guard let m = chosen, let name = Ask.text("Take a snapshot of \(m.name)", "Name this copy of the system disk.",
                                                   field: "Snapshot", button: "Take Snapshot") else { return }
         do { try m.takeSnapshot(named: name) } catch { Ask.failed("Couldn’t take the snapshot", error) }
         snapshots = m.snapshots
     }
 
     func restore(_ s: DiskSnapshot) {
-        guard let m = chosen, Ask.text("Restore \(s.name)?", "This replaces the disk for \(m.name). Changes to the system disk since this snapshot will be lost. Additional disks stay current.",
+        guard let m = chosen, Ask.text("Restore \(s.name)?", "Restoring this snapshot discards newer changes to \(m.name)’s system disk. Additional disks and shared folders won’t change.",
                                        button: "Restore", destructive: true) != nil else { return }
         do { try m.restore(s) } catch { Ask.failed("Couldn’t restore \(m.name)", error) }
     }
@@ -856,7 +856,7 @@ private struct Sidebar: View {
                     Spacer()
                     if model.needsShortcutAccess {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                            .help("Allow Accessibility for system shortcuts")
+                            .help("Allow Accessibility to send system shortcuts to Linux")
                     }
                     Image(systemName: model.settingsMenuOpen ? "chevron.down" : "chevron.up")
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.text3)
@@ -1019,7 +1019,7 @@ struct MachineRows: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(m.name)
             .accessibilityValue(word)
-            .accessibilityHint("Use arrow keys to select and Option with arrow keys to reorder.")
+            .accessibilityHint("Use the arrow keys to select a machine. Hold Option and press an arrow key to move it.")
             .accessibilityAction(named: "Move up") { model.shift(m.id, offset: -1) }
             .accessibilityAction(named: "Move down") { model.shift(m.id, offset: 1) }
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
@@ -1314,7 +1314,7 @@ private struct PlatformChoice: View {
     private func select(_ id: String?) {
         do {
             var next = try PlatformState.read(machine.folder)
-            guard next.pending == nil else { throw PlatformFailure("Start the machine to finish recovery first.") }
+            guard next.pending == nil else { throw PlatformFailure("Start this machine to finish recovery.") }
             next.pinned = id
             next.failed = nil
             try next.save(machine.folder)
@@ -1325,17 +1325,17 @@ private struct PlatformChoice: View {
     var body: some View {
         Group {
             if let state, let active = state.active {
-                let mode = state.failed != nil ? "Update failed. Kept the working platform." :
+                let mode = state.failed != nil ? "Update failed. The previous version is still in use." :
                     (state.pinned.map { "Pinned to \($0.prefix(10))." } ?? "Updates automatically.")
                 Card {
-                    CardRow(symbol: "cpu", title: "Linux platform · \(active.prefix(10))", note: mode, first: true) {
+                    CardRow(symbol: "cpu", title: "Linux platform \(active.prefix(10))", note: mode, first: true) {
                         Menu("Next boot") {
                             Button("Update automatically") { select(nil) }
                             Button("Pin current platform") { select(active) }
                             if let previous = state.previous {
                                 Button("Roll back to \(previous.prefix(10))") {
                                     if Ask.text("Roll back the Linux platform?",
-                                                "The previous kernel and tools will boot on a copy of the current disk. Your files stay current. Automatic updates will pause.",
+                                                "Linux will start with the previous kernel and tools on a copy of your current disk. Your files won’t revert. Automatic updates will pause.",
                                                 button: "Roll Back") != nil { select(previous) }
                                 }
                             }
@@ -1357,7 +1357,7 @@ private struct SnapshotsPage: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Snapshots").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-                    Note(mine ? "Power off \(machine.name) to take or restore a snapshot." : "Snapshots include only the system disk. Additional disks and shared folders stay current.")
+                    Note(mine ? "Power off \(machine.name) to take or restore a snapshot." : "Snapshots include only the system disk. Restoring one leaves additional disks and shared folders unchanged.")
                 }
                 Spacer()
                 Button { model.takeSnapshot() } label: { Label("Take Snapshot", systemImage: "plus") }
@@ -1369,7 +1369,7 @@ private struct SnapshotsPage: View {
                     VStack(spacing: 10) {
                         Image(systemName: "clock.arrow.circlepath").font(.system(size: 26)).foregroundStyle(Theme.text3)
                         Text("No snapshots").font(.system(size: 15, weight: .semibold))
-                        Note("A snapshot lets you restore this disk after a change.")
+                        Note("Take a snapshot before making changes you might want to undo.")
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 40)
                 }

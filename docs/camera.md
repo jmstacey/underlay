@@ -1,28 +1,34 @@
 # Camera sharing
 
-Open a machine's **Sharing** tab and turn on **Share the built-in camera**.
-You can do this while the machine is off. Choose **Underlay Camera** in
-Linux. Use **Permissions** above the switch to restore macOS access if
-needed. Microphone permission applies to all machines.
+1. Select the machine and open **Sharing**. It can be on or off.
+2. If macOS hasn’t granted camera access, choose **Permissions** and
+   allow the camera.
+3. Turn on **Share the built-in camera**. In the Linux app, choose
+   **Underlay Camera**.
 
-Camera sharing starts off for each machine, including copies. The Mac
-remembers your choice across restarts. Any process with access to the
-guest video device, including guest root, can request video while sharing
-is enabled. Turn the switch off to stop sharing and clear the preference.
+Camera sharing starts off on every machine, including duplicates. The Mac
+remembers your choice across restarts. Microphone permission applies to
+all machines.
+
+While sharing is on, any process that can access the Linux video device,
+including root, can request frames. Turn sharing off to stop the relay
+and clear the saved preference. The device may still appear in Linux.
 
 Sleep, user switching and suspension close the relay. Underlay checks
-macOS permission again before reconnecting on return. If the relay
-detects revocation, turn sharing on again after restoring permission.
-Custom command-line launches do not receive a camera connection.
+macOS permission again before reconnecting. If you revoke permission,
+restore it and turn sharing back on. Custom command-line launches have
+no camera connection.
 
-The camera uses a separate relay from USB. The app checks the peer PID
+## How frames reach Linux
+
+The built-in camera has its own relay, independent of USB sharing. The app checks the peer PID
 against the launched helper before sending a greeting. A systemd socket
 reserves vsock port 905 and starts a receiver on connection. The receiver
 checks the host CID and greeting, then loads v4l2loopback. No camera
 capture starts until a Linux app requests frames. The Mac replies with
 one 1280 × 720 NV12 frame per request. The receiver converts to planar
-YUV420 and clears both buffers between sessions. The module may remain
-loaded and the video node can remain visible after sharing ends.
+YUV420 and clears both buffers between sessions. The kernel module can stay
+loaded after sharing ends.
 
 ## Guest requirements
 

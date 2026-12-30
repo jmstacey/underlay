@@ -672,7 +672,7 @@ private struct EscapeView: View {
             }
             .frame(width: compact ? 240 : 600)
             if stopping {
-                Text("Press Q again to force power off. Unsaved work will be lost.")
+                Text("Press Q again to force shutdown. You’ll lose unsaved work.")
                     .font(.system(size: 12)).foregroundStyle(Theme.text)
             }
         }

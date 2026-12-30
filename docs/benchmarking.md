@@ -1,13 +1,17 @@
 # Benchmarking
 
-`underlay-bench` is the measurement harness. It produces the figures
-quoted in the other documents and is the way to check a change for
-regressions in idle cost, frame delivery, latency and boot time.
+Use `underlay-bench` on the Mac to compare idle CPU use, battery drain,
+boot time, frame delivery and input latency. Keep the machine, guest
+image, power source and workload the same between runs. Give each build
+a distinct `--label` where the suite supports it.
+
+For a controlled Wayland workload on disposable disks, see
+[Graphics comparisons](../tests/graphics/README.md).
 
 ## Results
 
 Each run of a suite writes one JSON file to
-`local/results/<suite>-<label>-<unix time>.json`. The file records:
+`local/results/<suite>-<label>-<unix time>.json`. Each file includes the following details.
 
 - the Mac's model and macOS build
 - the commit, with a `-dirty` suffix if the tree had uncommitted changes
@@ -20,13 +24,13 @@ the project.
 
 A run that is too short, or that lacks a required data source, is marked
 *unofficial* in its result file and in the printed summary. Missing data
-is recorded as missing and never as zero. If the target exits during a
-run, the result has gaps and not idle samples.
+is recorded as missing and never as zero. If the target exits, gaps in the trace
+show when sampling stopped.
 
 ## Power measurements
 
 Package power and kernel wakeup counts come from `powermetrics`, which
-requires root. There are two ways to provide it:
+requires root. Choose one of these options.
 
 - Run the harness under `sudo`.
 - Run `sudo dist/allow-powermetrics.sh` once. It installs a wrapper that
@@ -47,10 +51,10 @@ requires root. There are two ways to provide it:
 
 ## Usage
 
-Build the harness:
+Build the harness on the Mac.
 
 ```sh
-cargo build --release
+cargo build --release --locked -p underlay-bench
 ```
 
 ### Idle cost
@@ -59,16 +63,17 @@ cargo build --release
 # A native baseline: ten minutes with powermetrics.
 ./target/release/underlay-bench idle --label native --powermetrics
 
-# The VMM, compared against that baseline.
+# Compare the VM with the most recent native run.
+baseline=$(ls -t local/results/idle-native-*.json | head -n 1)
 ./target/release/underlay-bench idle --label underlay --target underlayd \
-    --powermetrics --baseline local/results/idle-native-<time>.json
+    --powermetrics --baseline "$baseline"
 ```
 
 ### Battery drain
 
 ```sh
 ./target/release/underlay-bench drain --label native
-./target/release/underlay-bench drain --label native --workload ./workload.sh
+./target/release/underlay-bench drain --label light --workload ./workload.sh
 ```
 
 ### Boot time
@@ -90,8 +95,9 @@ recording.
 ./target/release/underlay-bench frames --label underlay \
     --workload "ssh guest 'timeout 75 es2gears_wayland -fullscreen'"
 
-# Analyse an existing trace again.
-./target/release/underlay-bench frames --trace local/results/frames-underlay-<time>.csv
+# Reanalyse the most recent trace.
+trace=$(ls -t local/results/frames-underlay-*.csv | head -n 1)
+./target/release/underlay-bench frames --trace "$trace"
 ```
 
 A trace can also be started and stopped by hand with ⌃⌥⌘T.

@@ -1,35 +1,26 @@
 # Security
 
-This document describes the trust boundary between the guest and the
-host: what the guest can cause the host to do, and what the host gives
-the guest.
+Linux can ask macOS to open a link, forward a port or display a Touch ID
+prompt. A writable shared folder also lets Linux change files on the Mac.
+The limits below describe which requests the host accepts and what each
+permission exposes.
 
 ## Threat model
 
-The guest belongs to the user, but it is the less trusted side. It runs
-whatever the user installs from its repositories, the AUR, Flatpak and
-the web. The host
-must therefore remain safe if the guest is fully compromised, including
-its root account and its kernel.
+Assume an attacker controls the guest, including its root account and
+kernel. The host must limit what each request can do even if the guest
+agent has been replaced. Underlay accepts specific operations, ignores
+unknown messages and never runs a shell command supplied by Linux.
 
-Three properties follow from this:
-
-- The host never executes a command supplied by the guest.
-- Every request the host accepts from the guest is listed in this
-  document and has explicit limits.
-- Any message from the guest that is not listed is ignored.
-
-The Mac's own lock screen is the security boundary for physical access.
-The full-screen window is not: the escape chord leaves it, and anyone at
-an unlocked Mac can use macOS.
+**Lock the Mac to prevent physical access.** Anyone at an unlocked Mac
+can switch out of full-screen Linux, even if the Linux screen is locked.
 
 ## Requests the host accepts from the guest
 
-Requests arrive either on one of the agent's vsock ports or, from a
-session helper through the agent, as bridge messages on the control
-socket. None of them is authenticated, because the host cannot
-distinguish a compromised guest from a legitimate one. Each is bounded
-instead.
+Requests arrive over vsock or as bridge messages relayed through the
+agent and the control socket. The host can’t tell a compromised guest
+from a healthy one. It treats the contents as untrusted and checks each
+operation. The sender column describes normal operation inside Linux.
 
 | Request | Who in the guest can send it | Limits on the host | Setting |
 |---|---|---|---|
@@ -37,7 +28,7 @@ instead.
 | Setup and mount replies | Root | Match the current request and interpret only known setup states or share tags. | None |
 | Camera frames | A process with access to the guest camera | One frame per request from a machine with [camera sharing](camera.md) enabled. | Off by default, saved per machine |
 | USB transfers | Guest kernel | The helper takes exclusive control of the selected device. See [USB handoff](peripherals.md). | Manual per device |
-| Clipboard contents | Any process that can set the Wayland selection | One copy is kept, up to 32 MiB. It reaches the pasteboard only when the user leaves the app. | `clipboard` |
+| Clipboard contents | Any process that can set the Wayland selection | One copy is kept, up to 32 MiB. It reaches the pasteboard only when the user leaves the app. | **Settings → Integrations → Clipboard** |
 | Listening ports | Root | Forwarded on the Mac's `127.0.0.1` only, for ports 1024 and above, to the guest's own address. At most 128 ports. | `forwardPorts` |
 | Open a URL or reveal a path | Any process | `http` and `https` only. A path is revealed in the Finder and never opened, and only if it resolves inside a shared folder. One request per 300 ms. | `openOnMac` |
 | Open a Mac application | Any process | Only applications on the user's allow list, by bundle identifier. A URL is passed only in a scheme that the application declares, and never `file`, `http` or `https`. | `openOnMac` |
@@ -48,10 +39,9 @@ instead.
 
 ### Notes
 
-**Port forwarding.** A forwarded port gives programs on this Mac access
-to a service that the guest chose to listen with. gvproxy listens on
-`127.0.0.1` only and never on the Mac's other addresses, so the service
-is not exposed to the network through that forward.
+**Port forwarding.** Any process on the Mac can try to connect to a
+forwarded Linux service. `gvproxy` binds to `127.0.0.1`, so other devices
+on the network can’t use that forward.
 
 **Bridged networking.** Selecting a bundled bridge or an existing socket_vmnet
 bridge puts Linux on that network. Services bound to its LAN address may be reachable
@@ -63,14 +53,14 @@ owner and service user ID. Underlay does not switch to a different
 interface or enable port forwarding during recovery. The guest remains
 responsible for its own firewall.
 
-**Revealing files.** Revealing a file in the Finder executes nothing.
-Opening it could run whatever the guest wrote into a share, so the host
-does not open files.
+**Shared files.** A guest can write executable files to a writable
+share. When Linux asks to show a path, Underlay selects it in Finder.
+Opening it is up to the Mac user.
 
-**Clipboard.** The guest cannot write to the pasteboard while the user is
-working in macOS. It can only determine what the user finds there after
-leaving Linux. In the other direction, the Mac's clipboard is sent to the
-guest only when the user switches to it.
+**Clipboard.** Each direction has its own switch under **Settings →
+Integrations**. With both enabled, switching to macOS places the most
+recent Linux copy on the Mac clipboard. Switching to Linux shares the
+current Mac clipboard, including any password still on it.
 
 **Media metadata.** Underlay shares the title, artist, album and playback
 state of the current Music or Spotify track with Linux by default.
@@ -95,15 +85,16 @@ host's vsock address only.
 installs the matching modules and tools from the read-only kit share as
 root before device discovery. The guest trusts the signed host bundle.
 
-**The system itself.** The app downloads what it installs over HTTPS from
-the distribution's own servers and checks it before use: Arch Linux ARM's
-tarball against its detached signature, Fedora's image against a
-checksum file signed with Fedora's release key, Ubuntu's against a
-checksum file signed with Ubuntu's cloud image key. The keys are in
-`guest/image`. Debian publishes its cloud images' checksums unsigned, so
-a Debian image is only as trusted as the HTTPS connection to
-`cloud.debian.org`. A disk image the user imports is not checked at all:
-it is the user's.
+**Distribution images.** Underlay downloads images over HTTPS and
+checks them before installation. The public keys are in `guest/image`.
+
+| Source | What Underlay verifies |
+|---|---|
+| Arch Linux ARM | The archive’s detached signature |
+| Fedora | The image checksum and Fedora’s signature on the checksum file |
+| Ubuntu | The image checksum and the Ubuntu cloud image signature on the checksum file |
+| Debian | The image checksum. The checksum file is unsigned, so its authenticity depends on HTTPS to `cloud.debian.org`. |
+| Imported disk | Underlay checks that it can use the disk but can’t verify its origin. Import only images you trust. |
 
 **Shared folders.** Only the folders selected by the user are shared.
 None are shared by default. Root in the guest can do in a writable share
@@ -137,22 +128,16 @@ Underlay enables Touch ID for Linux authentication when a fingerprint
 is enrolled on the Mac. An explicit choice in Settings → Permissions
 takes precedence. This setting never saves a disk key.
 
-When enabled, PAM's `sudo` and `polkit-1` services and the screen lockers'
-ask the agent, which
-asks the app, which performs a LocalAuthentication check restricted to
-biometrics. The prompt on the Mac names the service and the account, and
-appears only while Linux is in front.
+For `sudo`, polkit and supported screen lockers (GNOME, Plasma and
+Hyprland), a PAM helper sends a request through the guest agent. While
+Linux is in front, the Mac app names the service and account in a
+biometric prompt. A successful check satisfies that PAM step. If the
+check fails or the user cancels it, PAM asks for the Linux password.
 
-- A successful check stands in for the Linux password in those services:
-  `sudo`, polkit, and the screen lockers of GNOME, Plasma and Hyprland.
-- Any other outcome leaves PAM asking for the password. The password is
-  never removed from the PAM stack.
-- A guest process that requests a check on its own gains only the prompt.
-  The result is returned to the requesting process and is useful only to
-  PAM.
-- A screen locker is answered only for a user who is logged in, and the
-  fingerprint is requested only once a key or a click arrives in Linux
-  while it is in front.
+Any process in the guest can request a prompt. Only that process gets
+the reply. A request outside PAM grants no privileges by itself. For a
+screen unlock, Underlay checks that the user is logged in and waits for
+a keystroke or click in the foreground Linux session.
 
 ## Disk encryption
 
@@ -162,9 +147,10 @@ Mac's login keychain when the user chooses Touch ID. The first boot
 uses the freshly generated key once. Later starts require a successful
 LocalAuthentication biometric check in the app before it reads that
 key, or the disk passphrase. The biometric check is enforced by the app.
-Selecting **Use Disk Passphrase**, unavailable biometrics, or a missing
-key leads to recovery. Cancelling either prompt ends the boot. There
-are five unlock attempts per boot, including any rejected saved key.
+If the key is missing or biometrics are unavailable, Underlay asks for
+the disk passphrase. You can also choose **Use Disk Passphrase**.
+Canceling either prompt ends the boot. Each boot allows five attempts,
+including any rejected saved key.
 
 Forgetting the saved key affects every copy with the same volume UUID.
 The passphrase slot remains usable. Deleting a machine removes the saved

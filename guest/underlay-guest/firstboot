@@ -120,7 +120,7 @@ if [[ -e $account ]]; then
         exit 0
     fi
     unset pw
-    echo "  The account from the app could not be made; make one here."
+    echo "  Underlay could not create your account. Set it up here instead."
 fi
 
 stage account
@@ -130,17 +130,17 @@ cat <<TEXT
 
   ${system:-Linux}, running on Underlay.
 
-  Make your account. It can use sudo; root has no password and cannot
-  log in. Install whatever you like from there.
+  Create a Linux account. You can use sudo to install packages
+  and manage the system. The root account is locked.
 
 TEXT
 
 while :; do
     read -rp "  User name: " name || exit 1
     if [[ ! $name =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
-        echo "  Lower-case letters, digits, - and _, starting with a letter."
+        echo "  Start with a lowercase letter or _. Use up to 32 characters (a-z, 0-9, - or _)."
     elif getent passwd "$name" >/dev/null; then
-        echo "  $name is taken by the system."
+        echo "  $name is already in use. Choose another name."
     else
         break
     fi
@@ -149,12 +149,12 @@ done
 while :; do
     IFS= read -rsp "  Password: " pw || exit 1
     echo
-    IFS= read -rsp "  Again: " pw2 || exit 1
+    IFS= read -rsp "  Confirm password: " pw2 || exit 1
     echo
     if [[ -z $pw ]]; then
         echo "  The password cannot be empty."
     elif [[ $pw != "$pw2" ]]; then
-        echo "  They differ; once more."
+        echo "  The passwords do not match. Try again."
     else
         break
     fi
@@ -164,5 +164,5 @@ make_account "$name" "$pw" "$autologin" || exit 1
 unset pw pw2
 finish_account
 echo
-echo "  Done. Log in as $name."
+echo "  Account created. Log in as $name."
 sleep 1

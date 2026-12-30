@@ -90,11 +90,11 @@ enum DiskImage {
 
         var errorDescription: String? {
             switch self {
-            case .unreadable: "The file can’t be read as a disk image."
+            case .unreadable: "Underlay couldn’t read this disk image. Check the file and its permissions."
             case .backingFile: "This qcow2 image depends on a backing file. Choose a standalone image, or convert it with “qemu-img convert -O qcow2”."
             case .externalData: "This qcow2 image keeps its data in another file. Choose a standalone image."
             case .encrypted: "Encrypted qcow2 images aren’t supported. Encrypt the disk inside Linux instead."
-            case .corrupt: "This qcow2 image is marked as corrupt. Repair it with “qemu-img check -r all” first."
+            case .corrupt: "This qcow2 image is marked as corrupt. Back it up before trying to repair it with “qemu-img check -r all”."
             case .unsupportedVersion(let v): "qcow2 version \(v) isn’t supported."
             case .otherFormat(let name): "This is a \(name) image. Convert it to qcow2 with “qemu-img convert -O qcow2” first."
             }

@@ -2,11 +2,10 @@
 
 ## Gamepads
 
-Connect or pair the controller with macOS, then bring a Linux desktop
-window to the front. Underlay automatically forwards up to four controllers
-that macOS exposes through the GameController extended gamepad profile.
-Each appears in Linux as **Underlay Gamepad**. No USB handoff or Terminal
-command is needed.
+Pair the controller with macOS or plug it into the Mac. Bring Linux to
+the front and look for **Underlay Gamepad**. Underlay forwards up to
+four controllers that support Apple’s extended gamepad profile.
+You can leave **USB Devices** alone.
 
 Switching to a Mac app or Underlay settings releases held buttons and
 centres the sticks in Linux. The virtual controllers stay connected. When
@@ -30,19 +29,23 @@ still need separate verification.
 
 ## USB device handoff (experimental)
 
-Start the machine and open **USB Devices** in the Mac menu, or open **Sharing** and
-select **Find USB Devices**. Identify the external device by name, vendor,
-product and port. Eject any mounted volumes on the Mac before handing over a
-drive. Avoid the keyboard or mouse you need to control the Mac. Give a trusted
-guest access only to devices it should control completely.
+Linux gets exclusive access to the entire device and can write to it.
+Choose a device you can safely disconnect from macOS. Keep the keyboard
+and mouse you use to control the Mac connected to macOS.
 
-Select **Copy Attach Command** and inspect the command before running it in
-Mac Terminal. The command uses `sudo` to capture that one device. The helper
-stays in the foreground. In Linux, check `lsusb` or `journalctl -k` for
-enumeration. Eject any guest volumes, then press Control-C in Mac Terminal to
-return the device to macOS. You can also select a checked device in the menu after ejecting its volumes in Linux. Unplugging or stopping the VM also ends the
-connection. Refresh the device list and copy a fresh command after
-reconnecting a device or starting another session.
+1. Start Linux. In Underlay’s menu bar menu choose **USB Devices**, or
+   open **Sharing** and choose **Find USB Devices**.
+2. Check the name, vendor, product and port. For a drive, eject its
+   mounted volumes on the Mac.
+3. Choose **Copy Attach Command**. Review the command in Mac Terminal
+   before running it. It uses `sudo` to capture that device. Keep the
+   command running while Linux uses it.
+4. Check `lsusb` or `journalctl -k` in Linux to confirm the device appeared.
+5. Eject any mounted volumes in Linux before pressing Control-C in Mac
+   Terminal or choosing **Take Back** in Underlay.
+
+Unplugging the device or stopping the machine also ends the connection.
+Copy a fresh command after reconnecting a device or restarting Linux.
 
 The helper supports control, bulk and interrupt transfers. A USB serial
 adapter with a matching Linux driver is a useful first test. Isochronous
@@ -105,13 +108,13 @@ default device changes or callbacks stop. Patch 0011 supplies the timed wait
 on macOS. Idle audio needs no polling.
 
 Patch 0012 also checks microphone permission before recording and while
-capture is active. Linux cannot prompt. Grant access using **Allow** in
-Underlay. Revocation releases the input queue on the next worker check. If
+capture is active. Linux cannot prompt. Choose **Allow** next to Microphone
+in **Settings → Permissions**. Revocation releases the input queue on the next worker check. If
 Linux keeps the stream open, granting access again allows recording to resume.
 
 After fetching libkrun with `vendor/build.sh`, run `tests/audio.sh` for
-the simulated tests. It applies the series in a disposable source copy and
-omits two obsolete upstream test modules that reference removed backends.
+the simulated tests. It applies the patches to a disposable source copy and
+checks Core Audio state changes and event timeouts.
 The hardware playback test stays disabled.
 
 Test actual Bluetooth route changes, sleep and wake, microphone denial and

@@ -54,7 +54,7 @@ fi
 # Another distribution, or a disk image of the user's: see there.
 [ "${DISTRO:-arch}" = arch ] || exec /bin/sh /share/import-image.sh
 
-[ -f /share/kit/install ] || die "Missing guest kit. Rebuild the app with its guest tools."
+[ -f /share/kit/install ] || die "The guest tools are missing. Reinstall Underlay and try again."
 rm -f /share/machine.conf
 
 # Network: the VMM's network answers DHCP.
@@ -139,7 +139,7 @@ wait "$watch" 2>/dev/null || true
 rm -f "$T.hdr"
 [ "$downloaded" = 1 ] || die "Could not download Arch Linux ARM. Check that the Mac is online, then try again."
 log "verifying"
-gpgv --keyring /etc/underlay/archlinuxarm.gpg "$T.sig" "$T" 2>/dev/null || die "The Arch Linux ARM download has a bad signature, so it was not used."
+gpgv --keyring /etc/underlay/archlinuxarm.gpg "$T.sig" "$T" 2>/dev/null || die "Underlay could not verify the Arch Linux ARM signature. Installation stopped."
 
 log "extracting"
 # The stock kernel's files in /boot are left out; its package is dropped
@@ -182,7 +182,7 @@ chr pacman -Syu --noconfirm --needed mesa vulkan-virtio sudo terminus-font \
 chr gpgconf --homedir /etc/pacman.d/gnupg --kill all 2>/dev/null || true
 
 log "installing Underlay's side"
-chr sh /share/kit/install /share/kit || die "Could not install Underlay's tools in the system."
+chr sh /share/kit/install /share/kit || die "Could not install Underlay's tools on the Linux disk."
 
 # Arch's Chromium launcher reads this path. Preserve administrator changes
 # while keeping the default flags in sync with the kit.

@@ -1,8 +1,9 @@
 # Patches
 
-Underlay carries patches on four upstream projects. Each series is kept
-under `patches/<project>/` (or `guest/kernel/` for the kernel) and is
-applied to the base listed below.
+The Mac build applies the series in `patches/<project>/`. The guest
+build applies the kernel patches in `guest/kernel/`. Each row lists the
+base version you need to reproduce the build. For the earlier libkrun
+1.19 review, see [the 0.2.0 notes](patch-review.md).
 
 | Project | Base | Patches | Applied by |
 |---|---|---|---|
@@ -13,7 +14,7 @@ applied to the base listed below.
 
 ## libkrun
 
-Built with `--no-default-features --features ffi,blk,net,gpu-virglrenderer,input,snd` against the virglrenderer build described below.
+The build uses `--no-default-features --features ffi,blk,net,gpu-virglrenderer,input,snd` against the virglrenderer build described below.
 
 ### Active series
 
@@ -25,8 +26,8 @@ Built with `--no-default-features --features ffi,blk,net,gpu-virglrenderer,input
 | `0013` Input wait | Waits for input events instead of polling, so an idle input device does not wake periodically. |
 | `0014` Display hot-plug | Re-queries the v2 display context on a wake pipe and notifies the guest when a connector, mode, refresh rate or physical size changes. Reuses libkrun's display information writer and EDID generation. |
 | `0015` Linear blob scanout | Handles `SET_SCANOUT_BLOB` on macOS through the v2 display import callbacks. The display backend maps the renderer's shared descriptor and blits into IOSurfaces with Metal, without a CPU pixel copy. |
-| `0016` Cursor plane | Services the virtio-gpu cursor queue and passes the cursor image, hotspot and position to the display backend through optional v2 display context callbacks. Supports 2D and packed 128×128 blob cursors, hides the cursor for resource 0, and preserves a command's own response when context-0 fences are unavailable. |
-| `0017` Present fence | Optional display context callbacks report whether a presented frame is still pending and which outputs have shown it. A fenced flush holds its response until every mirrored output completes; a newer flush supersedes held frames. |
+| `0016` Cursor plane | Services the virtio-gpu cursor queue and passes the cursor image, hotspot and position to the display backend through optional v2 display context callbacks. Supports 2D and packed 128×128 blob cursors, hides the cursor for resource 0, and preserves the command response when the global fence timeline is unavailable. Errors on per-context rings still reach the guest after patch 0017. |
+| `0017` Present fence | Optional display context callbacks report whether a presented frame is still pending and which outputs have shown it. A fenced flush holds its response until every mirrored output completes. A newer flush supersedes held frames. |
 | `0018` Network proxy recovery | Opens a unixgram proxy backend unconnected if the proxy is not started yet, reconnects at most once a second after the proxy exits, resends the vfkit handshake (holding frames until it succeeds), and completes descriptors for frames that cannot be sent so the guest transmit queue keeps moving. |
 | `0019` Guest RAM accounting | Allocates guest RAM and reclaimed replacement blocks with `hv_vm_allocate` and maps them at the existing `GuestMemoryMmap` addresses via a shared Mach remap, so pages touched through host and guest maps are charged once. Firmware and SHM mappings are left alone. Adapted from thorinf's Steamac patch under Apache-2.0; `tests/guest-ram.sh` includes the signed footprint test. |
 | `0020` macOS file caching | Implements `CachePolicy::KeepUnchanged` on macOS using per-inode size/change stamps, returns `ENOSYS` from macOS flush so the guest stops retrying it (fsync unchanged), and validates FUSE Linux read-only flags before translation. Fixed-owner caching uses the v2 `LinuxSimplifiedFixedOwner` API. |
@@ -36,7 +37,7 @@ The Core Audio attachment pattern is adapted from [Steamac v1.12.1 patch 0009](h
 
 ### Renderer flags
 
-Rutabaga initializes virglrenderer with:
+Rutabaga enables the following virglrenderer flags.
 
 ```
 VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL | VIRGLRENDERER_RENDER_SERVER |
@@ -59,7 +60,7 @@ Meson needs a Python installation that has `mako`.
 
 ## Mesa (KosmicKrisp)
 
-Only KosmicKrisp is built:
+The Mesa build selects only the KosmicKrisp Vulkan driver.
 
 ```
 -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= -Dopengl=false -Degl=disabled

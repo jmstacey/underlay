@@ -1,9 +1,9 @@
 # Design decisions
 
-This document records the technical decisions that shaped Underlay where
-there was a real alternative. Each entry gives the context, the decision,
-the alternatives that were considered, and the conditions under which the
-decision should be reconsidered.
+Underlay uses the same kernel and guest tools across distributions.
+The main design question is where each integration belongs. A virtual
+device can serve every desktop, while a workaround for a particular
+compositor needs testing each time that compositor changes.
 
 Measurements were taken on a 14-inch MacBook Pro with an M4 Pro, using
 the harness described in [benchmarking.md](benchmarking.md).
@@ -14,7 +14,7 @@ the harness described in [benchmarking.md](benchmarking.md).
 
 1. [One direct boot path](#one-direct-boot-path)
 2. [Distribution images and guest kit](#distribution-images-and-guest-kit)
-3. [The platform exposes standard Linux interfaces only](#the-platform-exposes-standard-linux-interfaces-only)
+3. [Linux interfaces for desktop integration](#linux-interfaces-for-desktop-integration)
 4. [The VMM is built on libkrun 2](#the-vmm-is-built-on-libkrun-2)
 5. [A guest agent handles what no device covers](#a-guest-agent-handles-what-no-device-covers)
 6. [The desktop is installed at first run](#the-desktop-is-installed-at-first-run)
@@ -54,25 +54,26 @@ a second boot path and a stall seen when the old Arch firmware started at
 EL2. On the same Mac, the same Arch kernel booted directly and created a
 KVM VM with a 36-bit IPA. Nesting remains optional.
 
-The cost is that Arch kernel updates now arrive with the app. Existing EFI
-disks have no direct boot metadata. Keep their original app to run them.
+Kernel updates for all four distributions arrive with Underlay. The
+package manager still updates the rest of Linux.
 
 ## Distribution images and guest kit
 
-Arch comes from the signed Linux ARM tarball. Fedora, Ubuntu and Debian
+Arch starts from the signed Arch Linux ARM archive. Fedora, Ubuntu and Debian
 use their cloud images. Every builder reports the kernel arguments for
 its disk and installs the kit. The kit supplies modules and guest services
 early in boot, including during an app update. Distributions keep their
 own package managers, repositories and desktop choices. This avoids a
 separate boot loader, kernel packaging and update stack per distribution.
 
-## The platform exposes standard Linux interfaces only
+## Linux interfaces for desktop integration
 
 **Context.** A desktop shell is installed on top of the guest. Adding
 shell-specific integration would tie the platform to one shell.
 
-**Decision.** The platform offers what any Linux laptop offers, and
-nothing in it names a shell:
+**Decision.** Use standard devices and services where possible. For
+information such as the Mac’s camera cutout, publish a D-Bus property
+that any desktop can read.
 
 | Capability | Interface |
 |---|---|
@@ -84,36 +85,35 @@ nothing in it names a shell:
 | Mac applications | Desktop entries |
 | The notch's rectangle | A D-Bus property on `org.underlay.Host`, because Linux has no standard device for it |
 
-**Consequences.** Any desktop runs unchanged. Benchmarks are taken on
-Hyprland without a shell, so a shell's cost is not attributed to the
-platform.
+**Consequences.** A desktop can use these interfaces without an Underlay
+plugin. Running benchmarks on Hyprland without a desktop shell keeps the
+shell’s resource use out of the measurements.
 
 **Reconsider if** a shell needs something from the host that neither a
 standard device nor a generic D-Bus property can carry.
 
 ## The VMM is built on libkrun 2
 
-**Context.** libkrun 2 has a new builder API, direct display-context and
-input callbacks and libkrun's own EDID/displayid handling. Stock 2.0 still
-lacks a macOS Core Audio backend and lacks the shared-blob scanout, cursor,
-host-present pacing and live-share hooks Underlay needs on macOS.
+**Context.** libkrun 2 provides a VM builder, input and display callbacks,
+and support for EDID and DisplayID. The stock macOS backend still lacks
+Core Audio, shared graphics buffers for scanout and the ability to hold
+a guest page flip until the Mac shows the frame.
 
-**Decision.** Underlay pins libkrun `v2.0.0` and carries the minimal patch
-series described in [patches.md](patches.md): Core Audio and its event-wait
-timeout, input event waiting, display hotplug/physical size, linear shared
-blob scanout, cursor, present fences, network proxy recovery, guest RAM
-accounting and macOS file caching/live-share replacement. The macOS display
-adapter uses the stock `DisplayContext`/`DisplayInfoWriter` path with the
-existing Metal/IOSurface renderer and direct shared-memory import, without a
-CPU pixel-copy fallback.
+**Decision.** Pin libkrun 2.0.0. The Mac display adapter uses
+`DisplayContext` and `DisplayInfoWriter` to connect libkrun to Underlay’s
+Metal renderer. It imports shared graphics memory directly and blits
+into IOSurfaces without copying the pixels on the CPU.
 
-**Reconsider when** upstream libkrun 2 supplies the same sound, display,
-cursor/fence, share-replacement or Hypervisor RAM behavior directly and the
-corresponding patch can be removed.
+The [patch inventory](patches.md#libkrun) also covers display changes,
+cursor updates, device wakeups, network recovery, guest RAM accounting,
+file caching and live folder sharing.
+
+**Reconsider when** upstream supports each behavior. Remove the
+corresponding patch once its tests pass against upstream.
 
 ## A guest agent handles what no device covers
 
-**Context.** Two things the guest must be told have no standard device.
+**Context.** Two early problems explain why Underlay needs a guest service.
 
 - *Shutdown.* The power key is the only signal available, and desktops
   intercept it to show a dialog or to suspend.
@@ -139,9 +139,8 @@ pressed for shutdown, and integration features are unavailable.
 
 ## The desktop is installed at first run
 
-**Context.** A plain Arch console is the correct base image but a poor
-first experience. Sound needs a server, and a desktop's network settings
-need NetworkManager.
+**Context.** An image that boots to a console can serve several
+desktops. A graphical session also needs services for sound and networking.
 
 **Decision.** The image contains no desktop. The first run asks which
 desktop to install (GNOME, KDE Plasma or none, and Hyprland on Arch),
@@ -150,8 +149,8 @@ first boot, together with a sound server, NetworkManager, fonts and a
 browser.
 
 **Alternatives.** Including one desktop in the image would make the
-choice for everyone and would age with the image. Including three would
-triple its size.
+choice for everyone and would age with the image. Bundling every desktop
+would make everyone download packages they may never use.
 
 **Consequences.**
 
@@ -162,51 +161,41 @@ triple its size.
   ships without a bar, a launcher or usable key bindings. Plasma and
   GNOME receive trackpad settings. The files are written once, never over
   an existing file, and are not touched by updates.
-- Plasma and Hyprland start from the login shell on the first console,
-  without a display manager. GNOME uses GDM, because GNOME Shell requires
-  a session that logind classifies as graphical.
+- GNOME uses GDM. Arch Plasma uses Plasma Login Manager for manual login.
+  Other Plasma configurations and Hyprland start from the login shell on
+  the first console.
 - `setup-desktop` is a convenience. Removing it changes nothing else in
   the platform.
 
 ## What Underlay changes in a desktop
 
-**Context.** Underlay runs any desktop, including one on a disk brought
-from elsewhere, and some of what it does changes what those desktops
-meet: displays move between Linux and macOS, the cursor moves between
-desktops, and the person spends time in macOS that
-the desktop sees as idleness. Each desktop has its own settings and its
-own internals for these, and code that reaches into them breaks with the
-desktop's next release.
+**Context.** A user can move a display from Linux to macOS, spend an
+hour in a Mac app, then return to Linux. The desktop sees a monitor
+disconnect and a long period without input. It may leave the panel on a
+missing screen or lock the session.
 
-**Decision.** In order of preference:
+**Decision.** Handle each problem as close to its source as possible.
 
-1. What Linux is told about the machine is fixed at the device: a
-   display's physical size in its EDID, the Mac's battery as a power
-   supply, page flips paced by the Mac's display.
-2. What follows from Underlay's own behaviour is handled by the agent
-   through interfaces desktops share (an idle inhibitor while Linux does
-   not have the input, logind for suspend), so a brought disk is covered
-   as well as one the app set up.
-3. Where no shared interface exists, the agent speaks to a desktop
-   directly, only to undo what Underlay itself caused, and leaves
-   anything else alone. For example, it moves a Plasma panel to a
-   connected screen when none has a panel.
-4. The guest can follow the Mac’s time zone. Linux controls mouse
-   acceleration and scrolling.
-5. Preferences are the person's. A desktop the app sets up gets a
-   starting configuration, written once; a brought disk keeps its own,
-   and what it lacks (a Mesa too old for Venus) is said in the app, not
-   changed on the disk.
+1. Describe the hardware accurately. Put physical dimensions in EDID,
+   expose the battery as a Linux power supply and pace page flips from
+   the Mac display.
+2. Use shared desktop services. The agent inhibits idle handling while
+   macOS has the input and asks logind to suspend Linux.
+3. Use a desktop-specific fix only where a shared interface falls short.
+   For instance, if no connected screen has a Plasma panel, move a panel
+   back onto one.
+4. Respect user preferences. The time zone can follow the Mac. Linux
+   controls mouse acceleration and scrolling. Write initial desktop
+   preferences only on a fresh install. Keep an imported desktop’s
+   configuration and report problems such as an old Mesa driver in the app.
 
-**Alternatives.** Patching the desktops would mean carrying our own
-packages of each for every distribution. Doing nothing leaves people to
-find the setting each time (a missing panel, a locked screen on return).
+**Alternatives.** Patching desktop packages would tie each distribution
+to our builds. Leaving the symptoms alone would force users to recover
+their panels or unlock Linux after each switch.
 
-**Consequences.** The direct cases (3) are tied to a desktop's internals
-and are checked when a desktop's new release is tested.
-
-**Reconsider if** a desktop gains a shared interface for one of them, or
-fixes the behaviour itself.
+**Consequences.** Retest desktop-specific fixes on new desktop releases.
+Remove a fix when the desktop resolves the problem or a shared interface
+can replace it.
 
 ---
 
@@ -345,37 +334,28 @@ than it gains.
 
 ## Built-in and external displays are both supported
 
-**Context.** A MacBook is used with its lid closed and an external
-monitor about as often as with the lid open. Supporting only the built-in
-panel would postpone the everyday desk setup. Supporting only an external
-monitor would postpone the notch and ProMotion.
+**Context.** A MacBook can move between its built-in panel and a desk
+with external monitors. A saved Linux layout should survive docking,
+undocking and a change in the order macOS lists the screens.
 
-**Decision.** Both are supported by the same display path, for as many
-displays as are connected. Each display belongs to Linux or to macOS, as
-chosen in the settings or with Ctrl-Option-Cmd-D for the display the
-pointer is on; one seen for the first time is Linux's unless the settings
-say otherwise. A display is known by its own identity, not by its place
-in the list macOS gives, and keeps the guest output it had, so a layout
-made for it in the guest holds when it comes back. The guest is started
-with eight outputs and sees a display come or go as a hot-plug; each is
-paced at its own refresh rate. With the lid closed, the guest's lid
-switch reports closed and logind is configured to ignore it while docked.
+**Decision.** Give the guest eight virtual outputs. Match each physical
+display by identity and keep its output assignment across reconnects.
+Linux sees a hotplug event when the assignment changes. Each output
+follows its own refresh rate. With the lid closed, Linux sees a closed
+lid and logind ignores the lid switch while docked.
 
-Being in Linux or on macOS is a separate matter from whose the displays
-are, and only asking for Linux changes it: a display connected while on
-macOS shows nothing of Linux until then. Asked for with every display
-given to macOS, Linux takes the one the pointer is on. With a single
-display connected there is no choice to make: it shows Linux, and the
-settings offer none.
+**Displays** assigns screens to Linux or macOS. New screens follow the
+display defaults. Press ⌃⌥⌘D in full screen to switch the display under
+the pointer. Connecting a display while working in macOS leaves Linux
+in the background. If all displays belong to macOS when the user asks
+for Linux, Underlay uses the display under the pointer. With a single
+screen, Linux uses that screen.
 
-With displays of both, the two systems are side by side. The guest's
-cursor stops at the edge of its outputs; pushed on against an edge that
-has a display of macOS's beyond it in the Mac's arrangement, the pointer
-is given to macOS there and the app stops being the active one, so the
-keys follow. The Mac's pointer coming onto a display of Linux's does the
-reverse: the guest's cursor is put where it came in and the app takes
-the pointer and the keys. Ctrl-Option-Cmd-H still puts every display
-back to macOS, from either side.
+When the systems share a desk, the Mac’s display arrangement determines
+where the pointer can cross. At a shared edge, Underlay transfers the
+pointer to the neighboring display and keyboard focus follows it. Moving
+back places the Linux cursor where the pointer entered. ⌃⌥⌘H switches
+all displays back to macOS.
 
 ---
 
@@ -441,23 +421,22 @@ added.
 
 ## The clipboard is synchronised on switching
 
-**Context.** A shared clipboard can be synchronised continuously or at
-defined moments.
+**Context.** Continuous synchronization would expose every item copied
+on the Mac to a background guest.
 
 **Decision.** The Mac's pasteboard is sent to the guest when the app
 comes to the front, and the guest's most recent copy is placed on the
-pasteboard when the app goes to the back. Nothing is transferred while
-the user stays on one side.
+pasteboard when the app goes to the back. Users can disable either direction independently.
 
 **Consequences.**
 
-- The guest does not see passwords copied on the Mac while it runs in the
-  background.
+- A background guest can’t read new Mac clipboard contents. A password
+  still on the clipboard when you switch to Linux can cross with you.
 - Each copy has one representation: PNG if it contains an image, UTF-8
   text otherwise. Rich text arrives as plain text.
-- In the guest, a helper runs as the user of each Wayland session and
-  uses the data-control protocol, as clipboard managers do. GNOME does
-  not implement that protocol, so it has no shared clipboard.
+- A helper in each Wayland session uses the compositor’s data-control
+  protocol. GNOME lacks this protocol, so the helper uses Xwayland and
+  relies on Mutter to keep the X and Wayland selections in sync.
 
 ## Suspend goes through logind
 
@@ -520,9 +499,8 @@ toolchain.
 
 **Decision.** All Rust code lives in `crates/` under one workspace,
 whichever side it runs on. One `Cargo.lock` pins the versions that the
-host and the guest must agree on, and lints are shared. Code built with
-other toolchains has a top-level directory each: `host/` for Swift,
-`guest/` for packaging and `dist/` for distribution.
+host and the guest must agree on, and lints are shared. The Swift app lives
+in `host/`, Linux packaging in `guest/` and release scripts in `dist/`.
 
 **Reconsider if** the guest crates' Linux-only dependencies make the
 workspace awkward to check on the Mac.

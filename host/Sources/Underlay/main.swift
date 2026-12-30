@@ -650,7 +650,7 @@ final class App: NSObject, NSApplicationDelegate {
                             NSLog("Underlay: Linux update failed, returning to the saved platform")
                             return self.reboot()
                         }
-                        return self.startupFailed(PlatformFailure("Linux did not confirm the update. The original disk is unchanged. The attempted boot is in Snapshots. Retry or open the original disk with its previous Underlay version."))
+                        return self.startupFailed(PlatformFailure("Linux didn’t confirm the update. Your original disk is unchanged. The copy used for the update is in Snapshots. Try again or open the original with your previous version of Underlay."))
                     }
                 }
                 if self.restarting, !self.stopping {
@@ -1352,7 +1352,7 @@ final class App: NSObject, NSApplicationDelegate {
         } else {
             let alert = NSAlert()
             alert.messageText = "This machine is already running"
-            alert.informativeText = "Another program is using its disk. Quit that program, then open Underlay again."
+            alert.informativeText = "Another process is using this disk. Close it before starting the machine again."
             Ask.run(alert)
         }
         vmGone()
@@ -1379,7 +1379,7 @@ final class App: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Linux stopped unexpectedly"
-        var text = "The virtual machine exited with \(how). As after a power cut, anything not yet saved to disk is lost."
+        var text = "The virtual machine exited with \(how). You may have lost unsaved work."
         if options.bundled, let log = try? String(contentsOf: Bundled.underlaydLog, encoding: .utf8) {
             let tail = log.split(separator: "\n").suffix(6).joined(separator: "\n")
             if !tail.isEmpty { text += "\n\n" + tail }

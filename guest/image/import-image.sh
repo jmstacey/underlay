@@ -99,14 +99,14 @@ else
     case $signed in
         clear)
             keyring "$key" /dl/key.gpg
-            gpgv --keyring /dl/key.gpg /dl/sums 2>/dev/null || die "The checksums for $title have a bad signature, so the download was not used."
+            gpgv --keyring /dl/key.gpg /dl/sums 2>/dev/null || die "Underlay could not verify the signature on the $title checksums. Installation stopped."
             # Only what the signature covers.
             sed -n '/^-----BEGIN PGP SIGNED MESSAGE-----/,/^-----BEGIN PGP SIGNATURE-----/p' /dl/sums > /dl/sums.signed
             mv /dl/sums.signed /dl/sums ;;
         detached)
             keyring "$key" /dl/key.gpg
             curl -fsSL --retry 3 -o /dl/sums.gpg "$sums.gpg" || die "Could not download the signature for $title's checksums. Try again."
-            gpgv --keyring /dl/key.gpg /dl/sums.gpg /dl/sums 2>/dev/null || die "The checksums for $title have a bad signature, so the download was not used."
+            gpgv --keyring /dl/key.gpg /dl/sums.gpg /dl/sums 2>/dev/null || die "Underlay could not verify the signature on the $title checksums. Installation stopped."
             ;;
     esac
     have=$($hash "$image" | cut -d' ' -f1)
@@ -143,7 +143,7 @@ for dev in $(ls ${DISK}?* 2>/dev/null) "$DISK"; do
     umount /mnt
     [ -n "$root" ] && break
 done
-[ -n "$root" ] || die "No Linux system was found in the image."
+[ -n "$root" ] || die "Could not find a Linux root filesystem. Choose an ARM64 Linux disk image."
 if [ -n "$sub" ]; then mount -o "subvol=$sub" "$root" /mnt; else mount "$root" /mnt; fi
 
 if [ "$root" = "$DISK" ]; then
@@ -224,7 +224,7 @@ else
 fi
 
 log "installing Underlay's side"
-chr sh /run/underlay-kit/install /run/underlay-kit || die "Could not install Underlay's tools in the system."
+chr sh /run/underlay-kit/install /run/underlay-kit || die "Could not install Underlay's tools on the Linux disk."
 
 # The first console is the kernel's own, with a plain login prompt: the
 # first start shows its progress there, and logs the account in there

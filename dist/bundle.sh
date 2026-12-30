@@ -58,9 +58,9 @@ cat > "$c/Info.plist" <<EOF
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSAppleEventsUsageDescription</key><string>Allow Linux to play, pause and skip tracks in this app.</string>
-    <key>NSMicrophoneUsageDescription</key><string>Linux apps that record sound get the microphone while they record.</string>
-    <key>NSCameraUsageDescription</key><string>Allow Linux apps in this machine to use the Mac’s built-in camera while they capture video.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Underlay lets you play, pause and skip tracks in this app from Linux.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Linux apps on any of your machines can use the Mac’s microphone to record audio.</string>
+    <key>NSCameraUsageDescription</key><string>Linux apps can use the built-in camera on machines where you turn on camera sharing.</string>
 </dict>
 </plist>
 EOF

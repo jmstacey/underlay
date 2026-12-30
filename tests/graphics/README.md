@@ -1,10 +1,12 @@
 # Graphics comparisons on a disposable Wayland guest
 
-Use a powered-off **test image** with Plasma, GNOME or Hyprland, automatic
-Wayland login as UID 1000, a systemd user session, Python 3, GTK3 and the
-current kit. The harness detects the Wayland socket. Place
-the base metadata containing `arguments=` beside it as `disk.img.conf`.
-Use the same signed VMM, kit, kernel and disk for all variants.
+Prepare a **test image** with Plasma, GNOME or Hyprland. Set up automatic
+Wayland login for UID 1000 with a systemd user session. Install Python 3,
+GTK3 and the current kit, then power off the machine.
+
+Keep `disk.img.conf` beside `disk.img`. The harness reads the kernel
+arguments from the `arguments=` line and detects the Wayland socket after
+boot. Use the same signed VMM, kit, kernel and base disk for all variants.
 
 ```sh
 for variant in host guest hotspot full; do

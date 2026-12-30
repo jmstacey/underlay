@@ -1,20 +1,17 @@
-# Platform patch review
+# Platform patch review for Underlay 0.2.0
 
-The current libkrun 2 port pins `3501004` (`v2.0.0`) with the 12-patch series
-in [patches.md](patches.md); the review below records the earlier 0.2.0
-libkrun 1.19 baseline and is retained as historical evidence.
+For the current libkrun 2 series, see the [patch inventory](patches.md).
+This review starts with Underlay 0.2.0 (`4744a9d`, libkrun 1.19) and
+records follow-up experiments. Patch numbers refer to the series under
+test at the time. A possible failure describes a test to run unless the
+review explicitly records an observation.
 
-Reviewed against the 0.2.0 baseline (`4744a9d`). This is a source review.
-The failure cases below are test targets unless identified as observed.
-The local results below are separate from the baseline findings.
-
-**Keep the platform.** The split between a native window, a VMM owning the
-guest and Linux drivers is useful. Direct scanout from shared guest memory
-avoids a second CPU upload, the kernel's cursor option keeps pointer movement
-independent of most desktop redraws, and the original guest timer remains
-available for comparison. The main cost is keeping the contracts between
-these components consistent. Make those contracts testable before changing
-the graphics stack or reducing safety margins.
+**Recommendation.** Keep the native Mac window, the separate VM monitor
+and the Linux drivers. Shared guest memory avoids a second CPU upload.
+The cursor can move independently of most desktop redraws, and the guest
+timer provides a comparison for host pacing. Test the contracts between
+these components before changing the graphics stack or reducing safety
+margins.
 
 ## What was checked at 0.2.0
 
@@ -32,7 +29,7 @@ library hashes with each benchmark run.
 
 ## Implemented and exercised locally
 
-The [updated series](patches.md) carries 22 libkrun patches, two
+The follow-up build used 22 libkrun patches, two
 virglrenderer patches, ten Mesa patches and seven Underlay kernel patches.
 The optional camera module has its own patch and builds against the headers
 from the same kernel build. No change to the Linux kernel was needed here.

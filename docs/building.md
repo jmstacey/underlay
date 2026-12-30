@@ -1,8 +1,10 @@
 # Building
 
-This document covers building Underlay from source: the host components
-on a Mac, the guest packages on Arch Linux ARM, and the app bundle that
-combines them.
+For a full development app on an Apple silicon Mac, start with
+[prerequisites](#prerequisites) and [run make](#iterating-on-the-app).
+If you only changed the Mac app, `make host-only` skips the Linux build.
+To build the kernel and packages on a separate ARM64 Linux machine,
+follow [Guest packages](#guest-packages).
 
 ## Contents
 
@@ -19,7 +21,7 @@ combines them.
 
 ## Prerequisites
 
-On the Mac:
+### Mac tools
 
 - Apple silicon and macOS 26 or later
 - Xcode's command-line tools
@@ -29,6 +31,8 @@ On the Mac:
   vulkan-headers glslang spirv-tools spirv-headers spirv-llvm-translator
   libclc lua zstd`
 
+### Guest build
+
 For the guest kernel and packages, use an arm64 Linux machine with
 Docker and GnuPG. The build runs inside an Arch Linux ARM container.
 On an Apple silicon Mac, `make` can run the same container jobs using
@@ -36,8 +40,10 @@ Docker's Linux VM.
 
 ## Iterating on the app
 
-Choose a [local signing identity](#a-development-app-with-a-stable-identity)
-once, then run `make` after each edit.
+For the first full build, start Docker and install GnuPG with
+`brew install gnupg`. You can skip both if you supply prebuilt guest
+artifacts. Choose a [local signing identity](#a-development-app-with-a-stable-identity)
+and use it for subsequent builds.
 
 ```sh
 security find-identity -p codesigning
@@ -51,8 +57,7 @@ library. Keep the same signing identity and app path across rebuilds so
 macOS can remember permissions. Both `make` and `make host-only` require
 this identity in development mode.
 
-On the first build, start Docker and install GnuPG (`brew install gnupg`)
-for the guest build. The initial kernel build can take several hours.
+The first kernel build can take several hours.
 Subsequent builds reuse matching packages in `target/guest-builds/`.
 When an input changes, ccache and Cargo can still reuse compiler work.
 Host builds use the same incremental build scripts described below.
@@ -73,13 +78,13 @@ yourself when their sources change.
 
 ## Host components
 
-`underlayd` links three native libraries that are built from upstream
-sources with this project's patches applied. The script fetches each
-project at a pinned commit. The first build takes about ten minutes.
+The vendor script fetches pinned versions of libkrun, virglrenderer,
+Mesa and gvproxy. It applies the [local patches](patches.md) and builds
+the libraries and network helper. Allow about ten minutes for a first build.
 
 ```sh
-vendor/build.sh           # libkrun, virglrenderer and KosmicKrisp into target/vendor/
-vendor/build.sh libkrun   # rebuild one of them after changing its patches
+vendor/build.sh          # libkrun, virglrenderer and KosmicKrisp into target/vendor/
+vendor/build.sh libkrun  # rebuild one of them after changing its patches
 ```
 
 Then build `underlayd` and the app:
@@ -101,12 +106,12 @@ including Swift whole-module optimization.
 ## Running a development build
 
 ```sh
-host/.build/release/Underlay --underlayd target/release/underlayd [--windowed] -- \
+host/.build/release/Underlay --underlayd target/release/underlayd --windowed -- \
     --kernel Image --disk disk.img --cmdline "console=hvc0 $ARGUMENTS rw" \
     --share-ro underlay-kit=KIT --net gvproxy.sock
 ```
 
-Arguments after `--` are passed to `underlayd`. The app adds a
+Omit `--windowed` to start in full screen. Arguments after `--` are passed to `underlayd`. The app adds a
 `--display` argument for each screen, the control socket and the display
 service.
 
@@ -232,10 +237,10 @@ dist/bundle.sh -k Image -b builder.img -u unlock.img -p pkgs
 dist/dmg.sh  # target/Underlay.dmg
 ```
 
-The bundle contains:
+### Bundle contents
 
 - the app
-- `underlayd`, `gvproxy`, `underlay-netd` and the `underlay` command as helpers
+- `underlayd`, `gvproxy`, `underlay-netd`, `underlay-usb` and the `underlay` command
 - the vendored libraries and every non-system library they load, with
   install names rewritten to `@rpath`
 - the Vulkan driver manifest
@@ -247,17 +252,19 @@ Metal's shader cache before the desktop starts.
 
 ## Releases
 
-Push a release from a clean, up-to-date `main`. Write optional release
-notes in `docs/releases/0.4.5.md` before running the command.
+Start from a clean, up-to-date `main`. Choose a version higher than the
+workspace version. The example uses 0.5.1. Write the release notes in
+`docs/releases/0.5.1.md` if you want to include them. The next command
+commits and pushes the release.
 
 ```sh
-make release VERSION=0.4.5
+make release VERSION=0.5.1
 ```
 
-This updates the workspace version and lockfile, includes the notes,
-commits `release: 0.4.5` and pushes once. The build workflow recognizes
-that subject and checks it against the version bump. If pushing fails,
-retry the push of that commit. If CI fails, rerun the failed jobs.
+The `release: 0.5.1` commit includes the workspace version, lockfile and
+any notes. CI checks the subject against the version change. If the push
+fails, push the same commit again. For a transient CI failure, rerun the
+failed jobs.
 
 1. Linux arm64 and macOS 26 build in parallel. Linux checks the kernel,
    guest packages and boot images. The Mac job runs the Swift tests and
@@ -267,7 +274,7 @@ retry the push of that commit. If CI fails, rerun the failed jobs.
    `Underlay.dmg` and verifies the mounted image on macOS 26.
 3. Only after verification does CI tag the tested commit and attach the
    DMG to a draft. Tags do not trigger another build. Review the draft
-   and publish it with `gh release edit v0.4.5 --draft=false --latest`.
+   and publish it with `gh release edit v0.5.1 --draft=false --latest`.
 
 Ordinary pushes to `main` build the affected components. Changes to
 packaging or the build workflow exercise the full pipeline with ad hoc
@@ -281,7 +288,9 @@ by workspace, SDK, toolchain, manifest and embedded plist. Exact matches
 reuse compiled outputs. Tests still run. On changes, SwiftPM restores
 timestamps for identical inputs, Cargo checks incremental outputs, and
 ccache checks individual compiler invocations. Installed vendor libraries
-are restored only for an exact match.
+require an exact cache match. On a hit, Homebrew still installs the three
+runtime dependencies (`vulkan-loader`, `spirv-tools` and `zstd`). A miss
+also installs the native build tools.
 
 The release needs `SIGN_P12` (a base64-encoded PKCS #12 file) and
 `SIGN_P12_PASSWORD`. The same certificate keeps macOS permissions
@@ -304,10 +313,15 @@ to `dist/bundle.sh -s`.
 `target/Underlay.dmg` the same way. It requires a clean working tree
 whose `HEAD` matches `origin/main`.
 
-The website in `site/` is deployed to GitHub Pages by
-`.github/workflows/pages.yml` on every push to `main`.
+The [Pages workflow](../.github/workflows/pages.yml) deploys the website
+when a push to `main` changes `site/` or the workflow itself.
 
 ## Tests and checks
+
+Run the workspace and Swift checks on a Mac after building the host.
+The CLI uses macOS APIs. The guest agent builds as a stub on macOS, so
+run `cargo test --locked -p underlay-agent -p underlay-proto` on Linux
+for the agent and protocol tests.
 
 ```sh
 cargo test --workspace --locked
@@ -348,7 +362,7 @@ use the same VMM. Omit `--upgrade-kernel` when the kernels match.
 
 ```sh
 python3 tests/platform.py --distro debian --kit NEW_KIT --kernel NEW_IMAGE \
-  --upgrade-from OLD_KIT --upgrade-kernel OLD_IMAGE --suspend
+    --upgrade-from OLD_KIT --upgrade-kernel OLD_IMAGE --suspend
 ```
 
 `--suspend` holds the upgraded guest suspended past two minutes, resumes

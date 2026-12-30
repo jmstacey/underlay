@@ -19,12 +19,12 @@
 <header class="hero">
   <div class="intro panel">
     <nav aria-label="Main">
-      <span>0.3.1</span>
+      <span>macOS 26+</span>
       <a href="https://github.com/seg6/underlay/tree/main/docs">Docs</a>
       <a href="https://github.com/seg6/underlay">GitHub ↗</a>
     </nav>
     <img class="logo" src="media/icon.png" width="80" height="80" alt="">
-    <h1>Underlay. <span>Linux on your Mac, <br>in one app.</span></h1>
+    <h1>Underlay. <span>Linux on <br>your Mac.</span></h1>
     <div class="actions">
       <a class="pill" href="https://github.com/seg6/underlay/releases/latest/download/Underlay.dmg">
         <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2v13m-5.5-5.5L9 15l5.5-5.5"/></svg>
@@ -46,11 +46,11 @@
     <button class="screen" aria-label="Switch to Linux" disabled>
       <picture>
         <source media="(prefers-color-scheme: light)" srcset="media/library-light.webp">
-        <img src="media/library.webp" width="2080" height="1360" fetchpriority="high" alt="Underlay on macOS">
+        <img src="media/library.webp" width="2080" height="1360" fetchpriority="high" alt="The Mac library with a live preview of Fedora">
       </picture>
       <img class="desktop" src="media/fedora.webp" alt="Fedora running KDE Plasma">
     </button>
-    <button class="switch" title="Click or press H to switch the preview" hidden>
+    <button class="switch" title="Click or press H to switch desktops in this preview" hidden>
       <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>H</kbd>
       <span>Switch to Linux</span>
     </button>
@@ -59,10 +59,10 @@
 <main id="tour">
   <section class="row setup">
     <div class="panel copy">
-      <h2>Choose your Linux desktop. <span>Underlay downloads the system and installs it for you.</span></h2>
+      <h2>Choose your desktop. <span>Underlay installs Linux for you.</span></h2>
       <div>
-        <p>Start with GNOME, KDE Plasma or a console on any of the four distributions. Arch also offers Hyprland.</p>
-        <p>Set up a Linux account and choose whether to encrypt the disk. You can follow the installation in the live console.</p>
+        <p>Choose Arch Linux, Fedora, Ubuntu or Debian. All four offer GNOME, KDE Plasma and a console. You can also run Hyprland on Arch.</p>
+        <p>Create a Linux account, choose whether to encrypt the disk and follow the installation in the console.</p>
         <a class="link" href="https://github.com/seg6/underlay#installation">Installation guide ↗</a>
       </div>
     </div>
@@ -78,9 +78,9 @@
 
   <section class="row switching">
     <div class="panel copy">
-      <h2>Switch back to macOS. <span>Linux keeps running right where you left it.</span></h2>
+      <h2>Switch back to macOS. <span>Leave your Linux apps running.</span></h2>
       <div>
-        <p>Linux gets the keyboard and trackpad, including Command–Tab. Hold Control, Option and Command to see Underlay’s shortcuts.</p>
+        <p>Linux handles trackpad gestures. Allow Accessibility to send shortcuts like ⌘Tab to Linux. Hold Control, Option and Command to see Underlay’s shortcuts.</p>
         <dl class="keys">
           <div><dt><kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>H</kbd></dt><dd>Switch systems</dd></div>
           <div><dt><kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd><kbd>W</kbd></dt><dd>Toggle full screen</dd></div>
@@ -99,7 +99,7 @@
 
   <section class="row library">
     <div class="panel copy">
-      <h2>One library. <span>Keep several machines and run one at a time.</span></h2>
+      <h2>Keep several machines. <span>Run one at a time.</span></h2>
       <nav class="tabs" aria-label="Explore the library">
         <a href="media/library.webp" data-alt="Underlay’s library with a live preview of Fedora">Overview</a>
         <a href="media/sharing.webp" aria-current="true" data-alt="A shared Projects folder and the per-machine camera switch">Sharing</a>
@@ -108,11 +108,11 @@
         <a href="media/snapshots.webp" data-alt="A disk snapshot saved before a Fedora system update">Snapshots</a>
       </nav>
       <div class="descriptions" aria-live="polite">
-        <p hidden>Start a machine and click its preview to open Linux. Return to the library to see what’s running.</p>
-        <p>Share a Mac folder while Linux runs. Choose read-only or read and write access. Camera sharing is off until you enable it for that machine.</p>
-        <p hidden>Set the processor count, adjust memory or grow the disk. On supported Macs, enable nested virtualization to use KVM inside Linux.</p>
-        <p hidden>Use Linux in a window or give it a whole display. With two screens, you can leave one for macOS.</p>
-        <p hidden>Save a copy of the disk before an upgrade. Shut down the machine to save or restore a snapshot. Shared Mac folders stay outside the snapshot.</p>
+        <p hidden>Check a machine’s memory, disk space and shared folders. Start it, then click the preview to open Linux.</p>
+        <p>Share a Mac folder while Linux runs. Choose whether Linux can edit the files. Each machine has its own camera switch, off by default.</p>
+        <p hidden>Give a machine more memory, processors or disk space. On supported Macs, turn on nested virtualization to use KVM in Linux.</p>
+        <p hidden>Choose which screens Linux uses. Keep macOS on your MacBook and put Linux on an external display.</p>
+        <p hidden>Power off Linux to take a snapshot. Restoring it replaces only the system disk. Shared folders and extra disks stay as they are.</p>
       </div>
     </div>
     <div class="shot panel gallery grain">
@@ -127,26 +127,26 @@
 
   <section class="row integration">
     <div class="panel copy">
-      <h2>Work across both systems. <span>Start a server in Linux and open it in your Mac browser.</span></h2>
+      <h2>Start a server in Linux. <span>Forward its port to localhost on your Mac.</span></h2>
       <a class="link watch" href="media/demo.mp4#t=56.5" data-start="56.5">▶︎ &nbsp;Watch it in the demo</a>
     </div>
     <dl class="panel commands">
-      <div><dt>Shared folders</dt><dd>Find your Mac folders under <code>/mnt/mac</code> in Linux.</dd></div>
-      <div><dt>Terminal</dt><dd>Run <code>underlay make</code> on your Mac to build a project in Linux.</dd></div>
-      <div><dt>Mac apps</dt><dd>Use <code>mac-open</code> in Linux to open a file or link on the Mac.</dd></div>
-      <div><dt>Clipboard</dt><dd>Copy on either side and paste on the other.</dd></div>
-      <div><dt>Touch ID</dt><dd>Unlock Linux or approve <code>sudo</code> with your fingerprint.</dd></div>
+      <div><dt>Shared folders</dt><dd>Look for shared Mac folders under <code>/mnt/mac</code> in Linux.</dd></div>
+      <div><dt>Terminal</dt><dd>Run <code>underlay make</code> from a shared project folder in Mac Terminal.</dd></div>
+      <div><dt>Mac apps</dt><dd>Use <code>mac-open</code> to open a link on your Mac or show a shared file in Finder.</dd></div>
+      <div><dt>Clipboard</dt><dd>Copy text or an image, switch systems and paste.</dd></div>
+      <div><dt>Touch ID</dt><dd>Unlock the Linux screen or approve <code>sudo</code> with your fingerprint.</dd></div>
     </dl>
   </section>
 
   <section class="row inside">
     <div class="panel copy">
-      <h2>Inside Underlay. <span>Linux uses your Mac’s GPU and follows the display’s refresh rate, including 120 Hz on supported Macs.</span></h2>
+      <h2>Linux uses your Mac’s GPU. <span>Run at native resolution and 120 Hz on compatible displays.</span></h2>
       <ul class="parts">
-        <li><b>Desktop</b><span>GNOME, Plasma, Hyprland or your own setup.</span></li>
+        <li><b>Desktop</b><span>GNOME, KDE Plasma, Hyprland or your own setup.</span></li>
         <li><b>Linux</b><span>One kernel boots all four distributions. Install packages with pacman, dnf or apt.</span></li>
         <li><b>underlayd</b><span>Runs the virtual machine and its devices using libkrun and virtio.</span></li>
-        <li><b>Underlay</b><span>Displays Linux on your Mac and passes through keyboard and trackpad input.</span></li>
+        <li><b>Underlay</b><span>Shows the Linux desktop and sends it keyboard and trackpad input.</span></li>
         <li><b>macOS</b><span>Provides the Metal drivers behind Vulkan and OpenGL in Linux.</span></li>
       </ul>
       <a class="link" href="https://github.com/seg6/underlay/blob/main/docs/architecture.md">Read the architecture notes ↗</a>
@@ -170,7 +170,7 @@
 </main>
 
 <footer>
-  <a href="#home">Underlay 0.3.1 ↑</a>
+  <a href="#home">Back to top ↑</a>
   <a href="https://github.com/seg6/underlay/releases">Releases</a>
   <a href="https://github.com/seg6/underlay/tree/main/docs">Docs</a>
   <a href="https://github.com/seg6/underlay">GitHub</a>
@@ -181,13 +181,13 @@
 
 <dialog id="film" aria-label="Underlay demo">
   <button type="button" class="close" aria-label="Close">×</button>
-  <video src="media/demo.mp4" playsinline controls preload="none" aria-label="Setting up Underlay on macOS, using Fedora and Arch, and returning to the Mac"></video>
+  <video src="media/demo.mp4" playsinline controls preload="none" aria-label="Setting up The Mac library with a live preview of Fedora, using Fedora and Arch, and returning to the Mac"></video>
   <nav aria-label="Video chapters">
     <button data-time="0">Mac setup</button>
     <button data-time="13">Fedora</button>
     <button data-time="32.2">Arch</button>
     <button data-time="49.5">Touch ID</button>
-    <button data-time="56.5">Back to Mac</button>
+    <button data-time="56.5">Back to macOS</button>
   </nav>
 </dialog>
 <dialog id="viewer" aria-label="Underlay screenshot">
